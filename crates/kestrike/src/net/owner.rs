@@ -3682,6 +3682,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.has_successor()
     }
 
+    /// WINDOW-WAIT (`storage::volume::fence`): while the owner answers nobody behind the serving window of the
+    /// host its sequence displaced, the microseconds its serving clock still counts to the close.
+    pub(crate) fn window_wait_left(&self) -> Option<u64> {
+        self.volume.window_wait_left()
+    }
+
     pub fn authority_withdrawal(&self) -> Option<crate::failover::serving::Cause> {
         self.volume.authority_withdrawal()
     }

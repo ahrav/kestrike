@@ -969,14 +969,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             .then(|| Exit::Fault(MISBOUND.to_owned()))
     }
 
-    /// Starts the open once the owner is `Live`, and stops an open under way once the owner closed to writes.
+    /// Starts the open once the owner is `Live` and no window wait holds its reads (WINDOW-WAIT of
+    /// `storage::volume::fence`), and stops an open under way once the owner closed to writes.
     #[inline(never)]
     fn advance<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
         now: u64,
     ) {
-        if self.open == Open::Due && owner.readiness() == Readiness::Live {
+        let live = owner.readiness() == Readiness::Live && owner.window_wait_left().is_none();
+        if self.open == Open::Due && live {
             let own = std::ptr::eq(self.lane.storage(), owner.storage());
             self.open = match own && self.bounds.admitted().is_ok() {
                 true => Open::Viewing,

@@ -582,18 +582,20 @@ where
     // The clock stays in this frame until a sequence's success takes it for its authority, inside the sequence's
     // unwind boundary. A sequence that refuses or unwinds leaves it here, for the guarded drop behind the record
     // of its end: its drop never runs ahead of the refusal's mapping, and no unwind of a sequence passes it.
-    let mut clock = Some(clock);
+    // WINDOW-WAIT: a shared-reach restart reads it behind its preempt, inside that same boundary.
+    let clock = std::cell::RefCell::new(Some(clock));
     // One arm runs one sequence, whose success maps once: the clock stands for that take.
-    let mut serving_clock = || {
-        let clock = clock.take();
+    let serving_clock = || {
+        let clock = clock.borrow_mut().take();
         clock.expect("one sequence's success takes the serving clock once")
     };
+    let reading = || clock.borrow().as_ref().and_then(|clock| clock.now_us());
     let sequence = match (role, reached.single()) {
         (Role::Restart, Some(single)) => contain(|| {
             inputs::single_restart(inputs, peers, single)
                 .run(client, &*local, &mut fencer)
                 .map(|(acquired, read)| {
-                    let taken = serving(inputs, serving_clock(), acquired.0);
+                    let taken = serving(inputs, serving_clock(), acquired.0, None);
                     Taken {
                         authority: enrolled(taken.authority, read.read()).headed(inputs.head()),
                         enrolled: Some(Enrollment::of(read)),
@@ -622,8 +624,11 @@ where
                 })
         }),
         (Role::Restart, None) => contain(|| {
-            let refused = match inputs::restart(inputs, peers).run(client, &*local, &mut fencer) {
-                Ok(restarted) => return Ok(serving(inputs, serving_clock(), restarted)),
+            let mut timed = Timed::over(&mut fencer, &reading);
+            let ran = inputs::restart(inputs, peers).run(client, &*local, &mut timed);
+            let since = timed.since;
+            let refused = match ran {
+                Ok(restarted) => return Ok(serving(inputs, serving_clock(), restarted, since)),
                 Err(refused) => refused,
             };
             let mut exit = restart_exit(&refused);
@@ -665,12 +670,12 @@ where
         (Role::Retired, _) => Ok(Err((Exit::Retired, None))),
         (Role::Standby { .. } | Role::Unnamed, _) => {
             if fencer.holds_device() {
-                return Recovery::Ended(connected(fencer, clock, "a waiting role"));
+                return Recovery::Ended(connected(fencer, clock.into_inner(), "a waiting role"));
             }
             // A waiting role ends through no exit. Where the clock it never used or the connector that was
             // never called unwinds as it drops, that unwind is the role's end, with nothing connected. The
             // clock drops ahead of the fencer's release, and the connector inside a boundary of its own.
-            let sour = soured(clock);
+            let sour = soured(clock.into_inner());
             let (device, burst) = released(fencer);
             return match sour || burst {
                 false => Recovery::Waits,
@@ -689,7 +694,7 @@ where
     // No authority took the clock of an end with no tenure. It drops here, inside an unwind boundary, behind the
     // sequence's mapping of its refusal and ahead of the fencer's release in `finish`, so that no unwind of that
     // release passes a clock in this frame.
-    let sour = soured(clock);
+    let sour = soured(clock.into_inner());
     match finish(acquired, fencer, recovery) {
         Ok(tenure) => Recovery::Tenure(tenure),
         Err(ended) => {
@@ -1182,6 +1187,8 @@ where
     // it is live; the latest witness the source sends replaces one the arm took and has yet to use.
     let nominations = RefCell::new(nominations);
     let pending = Cell::new(None);
+    // WINDOW-WAIT: what the serving clock read behind the takeover's preempt.
+    let preempted = Cell::new(None);
     let witness = || {
         let taken = pending.take();
         (nominations.borrow_mut())().or(taken)
@@ -1347,9 +1354,16 @@ where
                         Status::idle(inputs.shard(), holder.volume, run, Phase::Recovering);
                     client.watch(Some(gaining(status, recovering)));
                     let ran = contain(|| {
-                        takeover.run_vetted(client, local, &mut fencer, |client, volume, shard| {
+                        let read = || clock.now_us();
+                        let mut timed = Timed::over(&mut fencer, &read);
+                        let vet = |client: &mut Client<S, L>,
+                                   volume: &VolumeRecord,
+                                   shard: &ShardRecord| {
                             vet(client, role, volume, shard)
-                        })
+                        };
+                        let ran = takeover.run_vetted(client, local, &mut timed, vet);
+                        preempted.set(timed.since);
+                        ran
                     });
                     client.watch(None);
                     (takeover, ran)
@@ -1469,7 +1483,11 @@ where
     };
     let unacquired = match waited {
         Ok(Ok(restarted)) => {
-            return finish(Ok(serving(inputs, clock, restarted)), fencer, recovery);
+            return finish(
+                Ok(serving(inputs, clock, restarted, preempted.get())),
+                fencer,
+                recovery,
+            );
         }
         Ok(Err(refused)) => refused,
         Err(exit) => (exit, None),
@@ -2170,10 +2188,21 @@ pub(crate) fn labeled(record: &ShardRecord) -> Labeled {
     }
 }
 
-fn serving(inputs: &Inputs, clock: Box<dyn ServingClock>, restarted: restart::Restarted) -> Taken {
+fn serving(
+    inputs: &Inputs,
+    clock: Box<dyn ServingClock>,
+    restarted: restart::Restarted,
+    since: Option<Option<u64>>,
+) -> Taken {
     let lineage = restarted.lineage();
+    let displaced = restarted.displaced();
     let named = Some(restarted.read().clone());
     let (authority, fencing) = ServingAuthority::restarted(inputs.bounds(), clock, restarted);
+    // WINDOW-WAIT: the tenure answers only behind the window of the host its sequence displaced.
+    let authority = match displaced {
+        true => authority.displacing(since.flatten()),
+        false => authority,
+    };
     Taken {
         authority,
         fencing,
@@ -2183,12 +2212,113 @@ fn serving(inputs: &Inputs, clock: Box<dyn ServingClock>, restarted: restart::Re
     }
 }
 
+/// WINDOW-WAIT (`storage::volume::fence`): a sequence's device with the tenure's serving clock behind it. `since`
+/// keeps what `read` returned directly behind the `Ok` of the sequence's last preempt, the self preempt included,
+/// and `None` while no preempt returned `Ok`: the attach gate counts the wait of a tenure that displaced another
+/// host from that reading. `read` runs inside the sequence's unwind boundary.
+pub(super) struct Timed<'t, F> {
+    device: &'t mut F,
+    read: &'t dyn Fn() -> Option<u64>,
+    pub(super) since: Option<Option<u64>>,
+}
+
+impl<'t, F> Timed<'t, F> {
+    pub(super) fn over(device: &'t mut F, read: &'t dyn Fn() -> Option<u64>) -> Self {
+        Self {
+            device,
+            read,
+            since: None,
+        }
+    }
+
+    fn preempted(&mut self, done: Result<(), restart::Failed>) -> Result<(), restart::Failed> {
+        if done.is_ok() {
+            self.since = Some((self.read)());
+        }
+        done
+    }
+}
+
+impl<F: restart::Device> restart::Device for Timed<'_, F> {
+    fn start(&mut self) -> Result<(), restart::Driver> {
+        self.device.start()
+    }
+
+    fn ready(&mut self) -> Result<(), restart::Failed> {
+        self.device.ready()
+    }
+
+    fn set_host_id(
+        &mut self,
+        exhid: crate::failover::identity::Exhid,
+    ) -> Result<(), restart::Failed> {
+        self.device.set_host_id(exhid)
+    }
+
+    fn report(&mut self) -> Result<Vec<u8>, restart::Failed> {
+        self.device.report()
+    }
+
+    fn preempt(&mut self, preempt: crate::storage::SelfPreempt) -> Result<(), restart::Failed> {
+        let done = self.device.preempt(preempt);
+        self.preempted(done)
+    }
+
+    fn register(&mut self, own: crate::failover::evidence::Pair) -> Result<(), restart::Failed> {
+        self.device.register(own)
+    }
+
+    fn preempt_lineage(
+        &mut self,
+        preempt: crate::storage::LineagePreempt,
+    ) -> Result<(), restart::Failed> {
+        let done = self.device.preempt_lineage(preempt);
+        self.preempted(done)
+    }
+}
+
+impl<F: crate::failover::takeover::Device> crate::failover::takeover::Device for Timed<'_, F> {
+    fn start(&mut self) -> Result<(), restart::Driver> {
+        self.device.start()
+    }
+
+    fn ready(&mut self) -> Result<(), restart::Failed> {
+        self.device.ready()
+    }
+
+    fn set_host_id(
+        &mut self,
+        exhid: crate::failover::identity::Exhid,
+    ) -> Result<(), restart::Failed> {
+        self.device.set_host_id(exhid)
+    }
+
+    fn report(&mut self) -> Result<Vec<u8>, restart::Failed> {
+        self.device.report()
+    }
+
+    fn register(&mut self, own: crate::failover::evidence::Pair) -> Result<(), restart::Failed> {
+        self.device.register(own)
+    }
+
+    fn preempt(&mut self, preempt: crate::storage::LineagePreempt) -> Result<(), restart::Failed> {
+        let done = self.device.preempt(preempt);
+        self.preempted(done)
+    }
+}
+
 fn activated_by(
     inputs: &Inputs,
     clock: Box<dyn ServingClock>,
     activated: fresh::Activated,
 ) -> Taken {
     let (authority, fencing) = ServingAuthority::activated(inputs.bounds(), clock, activated);
+    // WINDOW-WAIT: a first acquisition of generation 2 or later stands behind a flip, whose displaced owner can
+    // still answer inside its window. Its Acquire preempts nobody, so the gate counts from its own reading.
+    let authority = match authority.session().generation().get() > 1 {
+        true => authority.displacing(None),
+        false => authority,
+    };
     Taken {
         authority,
         fencing,

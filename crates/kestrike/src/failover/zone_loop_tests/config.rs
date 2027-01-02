@@ -1073,3 +1073,29 @@ fn the_default_settle_time_and_stopped_dwell_outlast_a_window_at_the_ceiling_on_
         );
     }
 }
+
+/// WINDOW-WAIT: `window_outlasted_us` is the least time a window does not reach. The rows are worked by hand:
+/// a window times 1,226,000 over 774,000, rounded down, plus one. 774,000 us times 1,226,000 is 1,226,000 us times
+/// 774,000, so that window reaches 1,226,000 us and its wait is one more. A wait of the window alone, which counts
+/// on the displaced owner's clock, fails every row but the first.
+#[test]
+fn the_time_a_window_does_not_reach_is_the_least_one_on_drifting_clocks() {
+    for (window_us, outlasted_us) in [
+        (0, 1),
+        (1_000, 1_584),
+        (10_000, 15_840),
+        (50_000, 79_199),
+        (774_000, 1_226_001),
+        (10_000_000, 15_839_794),
+        (u64::MAX, u64::MAX),
+    ] {
+        assert_eq!(window_outlasted_us(window_us), outlasted_us, "{window_us}");
+    }
+    for window_us in [1, 999, 1_000, 774_000, 10_000_000, 75_758_564] {
+        let outlasted_us = window_outlasted_us(window_us);
+        assert!(
+            !window_reaches(window_us, outlasted_us) && window_reaches(window_us, outlasted_us - 1),
+            "{window_us}: the window reaches one microsecond less and not {outlasted_us}"
+        );
+    }
+}

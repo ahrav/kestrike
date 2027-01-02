@@ -176,6 +176,13 @@ pub struct ServingAuthority {
     pub(super) held: bool,
     /// The fencing-boundary value of a restart, which the attach gate passes on its first step.
     pub(super) pending_fence: Option<super::fence::Fenced>,
+    /// WINDOW-WAIT (`storage::volume::fence`): `Some` for a tenure that answers only behind another host's serving
+    /// window. The inner value is the serving clock's reading taken behind the completion of the preempt that
+    /// displaced that host, and `None` where the clock gave none there, so the gate counts from its own reading.
+    pub(super) displaced: Option<Option<u64>>,
+    /// WINDOW-WAIT: the close the attach gate recorded, on the serving clock. [`Volume::authority_ready`] opens
+    /// reads once the owner's latest deadline sample has reached it.
+    pub(super) closed_until: Option<u64>,
     /// The warm source a restart's or takeover's record names, which the attach moves into its metadata owner.
     pub(super) warm: Option<Box<super::warm::WarmSource>>,
     /// The layout of the volume record the restart, takeover or fresh activation judged before it built this
@@ -518,6 +525,8 @@ impl ServingAuthority {
             registrants: None,
             held: false,
             pending_fence: None,
+            displaced: None,
+            closed_until: None,
             warm: None,
             layout: None,
             label: crate::storage::recovery::Labeled::Shared,
@@ -601,6 +610,17 @@ impl ServingAuthority {
 
     pub(crate) fn labeled(self, label: crate::storage::recovery::Labeled) -> Self {
         Self { label, ..self }
+    }
+
+    /// WINDOW-WAIT: this authority for a tenure whose sequence left another host's serving window possibly open:
+    /// its preempt named that host's key, or its volume record still records a pair that such a preempt displaced.
+    /// `since` is a reading of this authority's clock taken behind that preempt's completion, or `None` where no
+    /// such reading stands, and the attach gate then counts from its own reading at the crossing.
+    pub(crate) fn displacing(self, since: Option<u64>) -> Self {
+        Self {
+            displaced: Some(since),
+            ..self
+        }
     }
 
     pub(crate) fn headed(self, head: Option<crate::storage::recovery::Head>) -> Self {
@@ -992,11 +1012,19 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         faulted
     }
 
+    /// Steps the machine's read and allocation readiness once the volume is `Live`.
+    ///
+    /// WINDOW-WAIT (`storage::volume::fence`): while the owner's latest deadline sample lies below the close the
+    /// gate recorded, the step is left for a later call, so the machine stays `Recovering`: its Report window admits
+    /// the load's commands, and no get, fill or reply is admitted.
     pub(super) fn authority_ready(&mut self) {
         if self.authority.machine.awaits_readiness()
             && self.readiness() == super::super::readiness::State::Live
         {
             let a = &mut self.authority;
+            if a.closed_until.is_some_and(|close| a.now < close) {
+                return;
+            }
             if let Some(token) = a.machine.token() {
                 a.machine
                     .step(Event::Readiness(serving::Readiness::ReadReady { token }));

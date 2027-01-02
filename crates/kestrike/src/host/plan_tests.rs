@@ -3730,6 +3730,11 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     };
     let link = crate::host::link::Link::default();
     let unread = unread(&link);
+    // WINDOW-WAIT: a plan's script takes its tenure from the first serving turn and speaks of the owner's plan,
+    // so the harness leaves the wait out where the gate is crossed, in this bring-up. No case behind it holds
+    // anything of the wait unless it sets `WAITS` of the stage harness.
+    let unwaited =
+        (!crate::host::serve::loop_tests::WAITS.get()).then(crate::storage::window_wait_left_out);
     let mut owner = inline(|| {
         bring_up(
             (&gate, &Source::INITIAL),
@@ -3748,6 +3753,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
             unbrought.exit, unbrought.cause
         )
     });
+    drop(unwaited);
     let live = turn.get();
     budget = budget.stating(0);
     assert_eq!(owner.readiness(), Readiness::Live);

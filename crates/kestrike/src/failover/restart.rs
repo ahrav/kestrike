@@ -550,6 +550,13 @@ pub struct Restarted {
     pub(super) warm: Option<WarmSource>,
     /// The restart reached FB through its lineage arm.
     pub(super) lineage: bool,
+    /// WINDOW-WAIT (`storage::volume::fence`): the sequence left another host's serving window possibly open. A
+    /// takeover's preempt names another host's key. A restart judged a volume record that records, for another
+    /// host, a pair that pins no live attach: the holder its lineage arm preempted behind the takeover fence's
+    /// mark, or the pair of a host that an earlier run of this host displaced and that no serving owner dropped.
+    /// A restart of generation 2 or later whose record names no checkpoint stands behind a flip with no owner
+    /// shown to have served since.
+    pub(super) displaced: bool,
     /// The number of the attach entry for which the admission's volume reads enroll the own pair.
     pub(super) attach: Option<u32>,
     /// `fencing` and `warm` derive from the record in `read`, and `warm` reads under `layout`.
@@ -560,6 +567,11 @@ impl Restarted {
     /// Whether the restart reached FB through its lineage arm: its preempt named another host's recorded holder.
     pub fn lineage(&self) -> bool {
         self.lineage
+    }
+
+    /// Whether the tenure waits out another host's serving window before it answers (WINDOW-WAIT).
+    pub(crate) fn displaced(&self) -> bool {
+        self.displaced
     }
 
     pub fn session(&self) -> &Session {
@@ -634,6 +646,7 @@ impl Restarted {
             layout: volume.layout,
             warm,
             lineage: false,
+            displaced: false,
             attach,
             read: read.clone(),
         })
@@ -876,8 +889,19 @@ impl Restart<'_> {
                 .map_err(|error| refuse(Check::Confirm(error)))?,
             Some(_) => read,
         };
+        // WINDOW-WAIT: a pair recorded for another host that pins no live attach is what a displaced host leaves
+        // until a serving owner drops it, and the pair drop needs an owner whose read gate admits. A generation
+        // behind a flip whose record names no checkpoint shows no owner that served behind its own wait: a capture
+        // is published by an owner's duties, which open only once its reads have.
+        let displaced = (volume.ended_attach_pairs()).any(|ended| {
+            volume
+                .recorded_beside(self.holder.host)
+                .any(|other| other == ended)
+        }) || (bumped_target.generation.get() > 1
+            && read.value().checkpoint.is_none());
         Ok(Restarted {
             lineage: arm,
+            displaced,
             read,
             ..restarted
         })

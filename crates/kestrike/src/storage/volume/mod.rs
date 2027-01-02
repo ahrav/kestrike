@@ -113,6 +113,8 @@ pub(crate) mod label_tests;
 #[cfg(test)]
 pub(crate) use fence::gated;
 #[cfg(test)]
+pub(crate) use fence::window_wait_left_out;
+#[cfg(test)]
 pub(crate) use label_tests::place_lower_root;
 #[cfg(test)]
 test_module! { mod fenced_invalidation_tests; }
@@ -332,6 +334,8 @@ test_module! { mod warm_intact_unit_tests; }
 mod warm_model;
 #[cfg(test)]
 test_module! { mod warm_named_capture_tests; }
+#[cfg(test)]
+mod window_wait_tests;
 #[cfg(test)]
 test_module! { mod withheld_report_gate_tests; }
 mod write;

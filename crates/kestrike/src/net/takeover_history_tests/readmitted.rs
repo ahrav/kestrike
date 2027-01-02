@@ -104,6 +104,9 @@ struct Row {
     /// `Some(true)`.
     owing: bool,
     young: bool,
+    /// The run leaves the window wait out by name (`World::opens_at_once`): each tenure opens at its activation,
+    /// as no build of the product opens behind WINDOW-WAIT of `storage::volume::fence`.
+    unwaited: bool,
     /// The rounds D's duties turn behind D's fills.
     settles: u64,
 }
@@ -122,6 +125,7 @@ impl Row {
             long_lived: false,
             owing: true,
             young: false,
+            unwaited: false,
             settles: SETTLES,
         }
     }
@@ -645,6 +649,7 @@ fn run(row: Row) -> Shown {
     let _owing = row.owing.then(Owing::set);
     let third = matches!(row.exit, Exit::Successor | Exit::SuccessorUnheld);
     let mut world = World::new(4, false);
+    world.opens_at_once = row.unwaited;
     if let Some(strategy) = row.moving {
         world.set_moving_clock(strategy);
     }
@@ -1479,13 +1484,25 @@ fn a_young_readmitted_owner_reads_its_deposition_ahead_of_its_second_pass_and_wr
 
 #[test]
 fn a_readmitted_owner_ends_at_its_first_report_and_at_its_duties_first_record_view() {
+    // The slow clock runs twice. Its row as it was written leaves the window wait out by name, so that each
+    // tenure opens at its activation, as no build of the product opens: the fill is asked on a round that the
+    // slow clock's Report follows, and is published. The row beside it plays the wait, and its expectation comes
+    // from the schedule and not from the rule. The slow clock reads half the rounds' time, so its Report, due
+    // each 100 us of that clock, leaves on every second round. C's start is a takeover's and lies behind its
+    // close, 17 rounds later than without the wait, an odd count: the fill moves from a round that the Report
+    // follows to a round on which it leaves, so the Report withdraws C ahead of the publication, as under the
+    // honest clock. C's own close lies far behind the fill in every row, and no fill is asked inside a wait.
+    // That a withdrawn owner publishes no fill on any schedule is held by `quiet_after` of the `stale_owner`
+    // histories.
     let fills = [
-        (honest(0), "fill 9: Err(Unready(None))"),
-        (slow(0), "fill 9: Ok(())"),
+        (honest(0), false, "fill 9: Err(Unready(None))"),
+        (slow(0), true, "fill 9: Ok(())"),
+        (slow(0), false, "fill 9: Err(Unready(None))"),
     ];
-    for (strategy, fill) in fills {
+    for (strategy, unwaited, fill) in fills {
         let row = Row {
             moving: Some(strategy),
+            unwaited,
             ..Row::of(&[F9])
         };
         let (name, shown) = seen(row);

@@ -132,6 +132,9 @@ pub(crate) type RoundObserver = Box<dyn FnMut(u64, &SimControl)>;
 thread_local! {
     pub(crate) static ROUND_START: RefCell<Option<RoundObserver>> = const { RefCell::new(None) };
     pub(crate) static CAPTURES: Cell<bool> = const { Cell::new(false) };
+    /// WINDOW-WAIT: whether the stages that [`staged_on`] builds play the window wait. Clear by default, so the
+    /// harness leaves the wait out; a case of the rule sets it for its own stages.
+    pub(crate) static WAITS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// What a test plants to see a bring-up that ended short of `Live`, with the checkpoint the tenure's warm source named.
@@ -791,6 +794,10 @@ fn staged_on<D: crate::storage::Disk, C, R>(
     };
     let endpoint = endpoint_on(&wire, &receive, owner_end);
     let mut budget = EngineBudget::new(1 << 26);
+    // WINDOW-WAIT: a stage scripts its tenure from the first serving turn and speaks of something else, so the
+    // harness leaves the wait out where the gate is crossed, in this bring-up. No case behind a stage holds
+    // anything of the wait unless it sets `WAITS`.
+    let unwaited = (!WAITS.get()).then(crate::storage::window_wait_left_out);
     let owner = inline(|| {
         bring_up(
             (&HostGate::qualified(), &Source::INITIAL),
@@ -806,6 +813,7 @@ fn staged_on<D: crate::storage::Disk, C, R>(
             handover,
         )
     });
+    drop(unwaited);
     let owner = match owner {
         Ok(owner) => owner,
         Err(unbrought) => {

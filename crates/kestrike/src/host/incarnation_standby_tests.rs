@@ -1186,6 +1186,70 @@ fn a_standby_s_takeover_through_the_driver_opens_warm_and_serves_to_the_stop() {
     );
 }
 
+/// WINDOW-WAIT through the product's own start, on the takeover's road. The driver brings up the tenure that the
+/// standby's takeover took through `stand_by`, whose preempt named the owner's key: the tenure states the
+/// displaced host, its attach gate records the close one wait behind the serving clock's reading behind that
+/// preempt, and behind its first serving turn the owner writes its line with that close, which lies ahead of
+/// the turn by no more than the wait. The inputs state a window of 10 s, and 10,000,000 times 1,226,000 over
+/// 774,000 is 15,839,793.28, so the wait is 15,839,794 us. The same takeover behind the harness's own run, which
+/// leaves the wait out, writes no line.
+#[test]
+fn a_standby_s_takeover_through_the_driver_waits_out_its_window_and_writes_its_line() {
+    const WINDOW_US: u64 = 10_000_000;
+    const WAIT_US: u64 = 15_839_794;
+    for waits in [true, false] {
+        let (world, link) = (World::fenced(), Link::default());
+        let witness = witness_of(&world.store);
+        let mut deliver = || {
+            let _ = link.inbox.deliver(Inbound::Nominate(witness));
+        };
+        let turns = Cell::new(0_u32);
+        let second = |_| {
+            turns.set(turns.get() + 1);
+            (turns.get() > 1).then_some(Exit::Stopped)
+        };
+        let drive = Drive {
+            window: Some(WINDOW_US),
+            hooked: Some(Box::new(second)),
+            ..nominated(&mut deliver)
+        };
+        crate::host::serve::loop_tests::WAITS.set(waits);
+        let ran = incarnation(&world, &link, drive);
+        crate::host::serve::loop_tests::WAITS.set(false);
+        assert_eq!(
+            commands(&world.registry)[..3],
+            ["report", "lineage", "report"],
+            "the wait on: {waits}"
+        );
+        assert!(ran.events.contains(&"turn"), "{:?}", ran.events);
+        let record = String::from_utf8(ran.lines.0.clone()).expect("the record's lines");
+        let line = record.lines().find(|line| line.starts_with("window-wait "));
+        if !waits {
+            assert_eq!(line, None, "the wait left out");
+            continue;
+        }
+        let line = line.expect("the owner's line of its wait");
+        let word = |name: &str| -> u64 {
+            let mut words = line.split([' ', ':']).skip_while(|word| *word != name);
+            words
+                .nth(1)
+                .and_then(|word| word.parse().ok())
+                .expect("a number")
+        };
+        let stored = shard_now(&world.store);
+        assert_eq!(
+            (word("g"), word("a")),
+            (stored.generation.get(), 10),
+            "the tenure of the takeover: {line}"
+        );
+        let (until, at) = (word("until"), word("at"));
+        assert!(
+            at < until && until - at <= WAIT_US,
+            "the close lies ahead of the first serving turn by no more than the wait: {line}"
+        );
+    }
+}
+
 const LEAKED: [u8; KEY_LEN] = [0x51; KEY_LEN];
 const ISSUED: [u8; KEY_LEN] = [0x52; KEY_LEN];
 

@@ -194,8 +194,11 @@ pub struct ZoneConfig {
     /// A takeover's compare-and-swap follows two listings `detach_settle_us` apart that omit the displaced instance
     /// (TAKEOVER-FENCE in `failover::takeover`), and that owner's last Report precedes the first under the rows
     /// DETACH-RELEASE and FENCE-EXCLUSION of `docs/storage-assumptions.md`, so its window ends ahead of the second.
-    /// Under a window at or above `detach_settle_us`, a displaced owner whose process outlives its detach can reply
-    /// inside that window after its successor's first acknowledgement.
+    /// Under a window at or above `detach_settle_us`, a displaced owner whose process outlives its detach still
+    /// holds that window at its successor's compare-and-swap. The successor answers nobody until the least time
+    /// that its own window does not reach has passed behind its preempt (WINDOW-WAIT in `storage::volume::fence`),
+    /// which covers the displaced owner where both state one `window_us`; this rule keeps the window ended ahead
+    /// of the takeover on the loop's own road, where the listings hold.
     pub detach_settle_us: u64,
     /// The longest time one attachment debt charges its host (ATTACH-DEBT in `zone_loop::plan`). It must exceed
     /// `detach_settle_us`; [`debt_max_default`] derives the default from that value.
@@ -461,6 +464,15 @@ pub(crate) fn window_reaches(window_us: u64, settle_us: u64) -> bool {
     let rated = |us: u64, rate_ppm: u64| u128::from(us) * u128::from(rate_ppm);
     let (slowest, fastest) = (1_000_000 + CLOCK_RATE_PPM, 1_000_000 - CLOCK_RATE_PPM);
     rated(window_us, slowest) >= rated(settle_us, fastest)
+}
+
+/// The least time, in microseconds, that a window of `window_us` does not reach ([`window_reaches`]): counted on
+/// the fastest clock it outlasts that window counted on the slowest. `u64::MAX` where no `u64` holds it.
+pub(crate) fn window_outlasted_us(window_us: u64) -> u64 {
+    let (slowest, fastest) = (1_000_000 + CLOCK_RATE_PPM, 1_000_000 - CLOCK_RATE_PPM);
+    // The product of two `u64` values fits `u128`.
+    let reached = u128::from(window_us) * u128::from(slowest) / u128::from(fastest);
+    u64::try_from(reached + 1).unwrap_or(u64::MAX)
 }
 
 impl ZoneConfig {

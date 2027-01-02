@@ -76,6 +76,7 @@ mod second_load;
 mod spent_page;
 mod stale_owner;
 mod store_fault;
+mod window_wait;
 
 /// The hypothesis the recovery rows are recorded under.
 const EVIDENCE: Hypothesis = Hypothesis("warm-takeover");
@@ -740,6 +741,9 @@ struct World {
     /// Whether the client of each tenure [`open`] starts holds the owner's PUT grant and a buffer to upload from.
     uploads: bool,
     untrusted: bool,
+    /// WINDOW-WAIT's control: the tenures that [`open`] starts state no displaced host, so a successor opens at
+    /// once, as it did ahead of the rule. The histories of `window_wait` that show the wrong form set it.
+    opens_at_once: bool,
 }
 
 /// How the device answers a successor's bootstrap read of a listed unit: with success and other bytes than the
@@ -1041,6 +1045,7 @@ impl World {
             capture_bound: None,
             uploads: false,
             untrusted: false,
+            opens_at_once: false,
         }
     }
 
@@ -3926,6 +3931,15 @@ fn serve_rounds<R>(
     if outcome == MetadataOutcome::Open {
         let now = serving.step();
         serving.client.session(now);
+        // WINDOW-WAIT: a tenure that states a displaced host serves its client only behind its close, so the
+        // harness steps it on to that close first, and the session's 2,000 rounds count from there where they
+        // counted from the activation. A tenure that waits for nothing has its close at its activation.
+        let mut waited = 0_u32;
+        while serving.owner.window_wait_left().is_some() {
+            serving.step();
+            waited += 1;
+            assert!(waited < 1_000_000, "the tenure's wait never ended");
+        }
         for _ in 0..2_000 {
             if serving.client.state() == SessionState::Active {
                 break;
@@ -3966,8 +3980,21 @@ fn open<'w>(
     let restores = taken.warm().map(crate::storage::WarmSource::named);
     let record = taken.read().value();
     let journal = (record.cut, record.ancestry);
+    // WINDOW-WAIT: the authority is armed as `host::recover` arms it, with the reading of the tenure's clock at its
+    // start: a sequence of this world takes none of the tenure's time, so that reading stands behind its preempt.
+    // A world whose stated window never ends, or whose clock stands, can play no wait: the least time that such a
+    // window does not reach is no `u64`, and no reading of such a clock reaches a close. The harness leaves the
+    // wait out for it here, by stating no displaced host, so a history of such a world shows nothing of a tenure
+    // behind another host's preempt. Every other world plays the wait, but for the rule's control
+    // (`World::opens_at_once`).
+    let unplayed = world.bounds.window() == u64::MAX || world.strategy == Strategy::Frozen;
+    let displaces = !unplayed && !world.opens_at_once && taken.displaced();
+    let since = displaces.then(|| crate::storage::ServingClock::now_us(&clock));
     let (mut authority, fencing) =
         ServingAuthority::restarted(world.bounds, Box::new(clock), taken);
+    if let Some(since) = since {
+        authority = authority.displacing(since);
+    }
     if source == Source::Cold {
         drop(authority.take_warm());
     }

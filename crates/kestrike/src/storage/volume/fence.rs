@@ -6,6 +6,8 @@
 //!
 //! GENERATION-WAIT: Only a single-reach tenure that opens in generation 2 or later with [`Labeled::Unlabeled`] requires a generation wait. For such a tenure, the gate samples the serving clock before taking or minting a fence. If the sample is unavailable, that gate step defers crossing and preserves the phase, pending fence and last close. Under a held token with no pending fence, the deadline pass that reads the same clock fault ends the attach `Unfenced(AuthorityLost)`. On crossing, the gate records `now.saturating_add(GENERATION_WAIT_US)` as the serving machine's last close. Only a naming shard-record read sent after that close can open the window. The bootstrap waits for the window to open before submitting device commands.
 //!
+//! WINDOW-WAIT: A tenure that can stand inside another host's serving window on a volume that several hosts reach answers no get and acknowledges no fill and no invalidation until that window has passed by its own count. The host that ran the tenure's sequence states it on the authority (`ServingAuthority::displacing`): for a takeover, whose preempt names another host's key; for a restart whose volume record records, for another host, a pair that pins no live attach, or whose generation above 1 names no checkpoint; and for a first acquisition above generation 1, which stands behind a flip. For such an authority the gate's reservation arm takes a close before it passes the pending value: the serving clock's reading that the host took behind the completion of the sequence's preempt, or this step's own reading where the authority carries none, plus the least time that the tenure's own serving window does not reach (`window_outlasted_us`: the window counted on a clock `CLOCK_RATE_PPM` slow against that time counted on a clock as fast). Where the gate needs its own reading and the sample is unavailable, that gate step defers the crossing and preserves the phase and the pending value. The crossing records the close on the authority, and `authority_ready` steps the serving machine's read readiness only once the owner's latest deadline sample has reached the close. Until then the machine is `Recovering`: its Report window admits the bootstrap's commands, and it admits no get, no fill and no reply. The bootstrap runs inside the wait: the preempt removed the displaced registration, so a later command of that registration ends with a reservation conflict, and what an earlier command of it left is judged as ADMISSION-CAPABILITY states, with the wait as without it. The close counts the tenure's own window: an owner whose window is longer than its successor's is not covered by the wait, so the zone's owners state one `window_us`. No reading is stored, so a restart inside a wait takes a reading of its own. GENERATION-WAIT records its close in the serving machine, where it holds the bootstrap as well, since no reservation ends a former owner's commands on a device that one host reaches; this close holds the read readiness alone.
+//!
 //! ADMISSION-CAPABILITY: a [`Fenced`] value licenses the volume's medium work under its tenure. A Report establishes admission by showing the own pair holding after the sequence's reservation commands complete. [`Fenced::single_reach`] relies solely on the attached driver's statement of single reach for the own pair at the gate step. The reservation is a deposition observable and stops the ordinary new writes of a preempted registration. The Report shows the registrant set at one instant and the controller's view of completed commands, so the recovery order after the boundary, the record checks and the preservation mechanism carry the residual of an earlier registration's effect that is already past the controller.
 //!
 //! `pass_gate` admits medium commands only after the serving machine crosses its fencing boundary into `Recovering`. If the machine rejects the crossing, the medium gate stays shut. With debug assertions enabled, `pass_gate` panics; otherwise it ends the attach with `Unfenced(AuthorityLost)`.
@@ -34,6 +36,7 @@ use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{NotSole, Pair, Report};
 use crate::failover::serving::State;
 use crate::failover::single_reach::GENERATION_WAIT_US;
+use crate::failover::zone_loop::config::window_outlasted_us;
 
 /// The gate's verdict on its Report for the own pair `own`: `succeeded` says whether the Report's status classified as success over its transfer length, and `parsed` holds the parse of its bytes, `Err(Some)` for a parse error or the refusal the table recorded in place of withheld bytes, or `Err(None)` when the driver reports no reservation limits or the table holds neither the bytes nor a refusal.
 pub(super) fn judge(
@@ -74,6 +77,36 @@ impl Drop for Ungated {
 #[must_use]
 pub(crate) fn gated() -> Ungated {
     Ungated(UNGATED.replace(false), std::marker::PhantomData)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// WINDOW-WAIT in a test build: the gate records the close of a tenure that states a displaced host while the
+    /// flag is set, and it is set by default, so a case runs the wait as the product does, whose gate reads no
+    /// flag. A harness that builds an owner and scripts its tenure from the first turn clears the flag for its
+    /// thread ([`window_wait_left_out`]). What that hides: behind such a harness a tenure answers at once where
+    /// the product's waits, so no case behind it holds anything of the wait or of what a wait delays, and the
+    /// harness says so where it clears the flag.
+    pub(crate) static WINDOW_WAITS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// `WaitLeftOut` restores the previous [`WINDOW_WAITS`] value on drop, an assertion's unwinding included.
+#[cfg(test)]
+pub(crate) struct WaitLeftOut(bool, std::marker::PhantomData<*const ()>);
+
+#[cfg(test)]
+impl Drop for WaitLeftOut {
+    fn drop(&mut self) {
+        WINDOW_WAITS.set(self.0);
+    }
+}
+
+/// Leaves the window wait out on this thread until the returned guard drops. It is for the one function of a
+/// harness that builds an owner whose script takes its tenure from the first turn; no case calls it for itself.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn window_wait_left_out() -> WaitLeftOut {
+    WaitLeftOut(WINDOW_WAITS.replace(false), std::marker::PhantomData)
 }
 
 /// Why the attach refused at its gate, with no medium command issued.
@@ -143,10 +176,16 @@ impl super::authority::ServingAuthority {
             false => 0,
         }
     }
+
+    /// WINDOW-WAIT: the least time on this owner's clock that its own serving window, counted on another owner's
+    /// clock, does not reach.
+    pub(crate) fn window_wait_us(&self) -> u64 {
+        window_outlasted_us(self.bounds.window())
+    }
 }
 
 impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
-    /// An authority carrying [`Fenced::restarted`] immediately satisfies the attach gate on a reservation-capable driver.
+    /// An authority carrying [`Fenced::restarted`] immediately satisfies the attach gate on a reservation-capable driver. Before that arm passes a pending value it takes the close of an authority that states a displaced host (WINDOW-WAIT); where it needs a reading of its own and the sample is unavailable, it leaves the step for a later tick.
     ///
     /// A full table or device queue, an unavailable clock sample or exhausted ordinals return zero and leave the step for a later tick; a refusal for the device's loss loses the volume; any other refusal ends the attach `Unfenced(CommandFailed)`. A driver that states reservation limits and single reach, or neither, ends `Unfenced(Unsupported)`; while [`UNGATED`] holds, test builds instead pass a driver that states neither under a pending value, or under a held token through [`Fenced::assumed_for`] that token's pair, so simulated-device fixtures without reservation commands run the bootstrap after the gate. On a driver that states single reach alone, the gate passes a pending value on [`Basis::Record`], ends `Unfenced(Unsupported)` for a pending [`Basis::Report`] value of the driver's pair, or mints [`Fenced::single_reach`] for the held token's pair, with no gate command; a pending value or token of a pair other than the driver's ends `Unfenced(NotHolder)`. A driver that states reservation limits ends `Unfenced(Unsupported)` for a pending [`Basis::Record`] value unless a held token of another pair ends it `Unfenced(NotHolder)` first. On every arm, a pending value under a held token of another pair ends `Unfenced(NotHolder)`, unless [`pass_gate`](Self::pass_gate) reads a device loss ahead of its pair check: the bootstrap then stops with its outcome at `Bootstrapping`.
     pub(super) fn gate_step(&mut self) -> u32 {
@@ -203,11 +242,24 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             self.end(MetadataOutcome::Unfenced(GateRefusal::Unsupported));
             return 0;
         }
-        if let Some(fenced) = self.authority.pending_fence.take() {
+        if self.authority.pending_fence.is_some() {
+            // WINDOW-WAIT: the close counts from the reading behind the displacing preempt or, with none, from this
+            // step's own reading; a failed sample leaves the step for a later tick with the pending value kept.
+            let displaced = self.authority.displaced;
+            #[cfg(test)]
+            let displaced = displaced.filter(|_| WINDOW_WAITS.get());
+            let closes = match displaced.map(|since| since.or_else(|| self.authority.reading())) {
+                Some(None) => return 0,
+                Some(Some(since)) => Some(since.saturating_add(self.authority.window_wait_us())),
+                None => None,
+            };
+            let fenced = self.authority.pending_fence.take();
+            let fenced = fenced.expect("the step read a pending value");
             if fenced.basis() != Basis::Report && !self.held_by_another(&fenced) {
                 self.end(MetadataOutcome::Unfenced(GateRefusal::Unsupported));
                 return 0;
             }
+            self.authority.closed_until = closes;
             self.pass_gate(fenced, None);
             return 0;
         }
@@ -341,6 +393,16 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             machine.window_end(),
             machine.expired_at(),
         )
+    }
+
+    /// WINDOW-WAIT: while reads stand closed behind the close the gate recorded, the microseconds from the owner's
+    /// latest deadline sample to that close. `None` once reads opened, and for a tenure that waits for no window.
+    /// Read with no clock sample.
+    pub(crate) fn window_wait_left(&self) -> Option<u64> {
+        let a = &self.authority;
+        let waits = a.machine.state() == State::Recovering;
+        let close = a.closed_until.filter(|close| waits && a.now < *close)?;
+        Some(close - a.now)
     }
 
     /// The refusal the authority recorded, which its report states in the place of its read gate's denial. Read

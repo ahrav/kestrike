@@ -1275,6 +1275,11 @@ pub enum Served<'s, 'a, 'm, P: Platform, D: Disk, T> {
 /// call under the same rules, also where that turn ends the tenure. A turn that unwinds ahead of that call writes
 /// none.
 ///
+/// Behind the first serving turn that ends no tenure, `serve` writes one line for an owner whose reads still stand
+/// closed behind the serving window of the host its sequence displaced (WINDOW-WAIT of `storage::volume::fence`):
+/// `window-wait g <g> a <a> until <tick> at <tick>` and the reason in words, in one `write` call under the same
+/// rules. Both ticks stand on the timeline of `now`.
+///
 /// After the last serving turn and before teardown, `serve` makes one attempt to write the tenure's
 /// [`refusal_line`] to `record` if any refusal count is nonzero, in one `write` call.
 pub fn serve<'s, 'a, 'm, P, D, T>(
@@ -1293,6 +1298,7 @@ where
 {
     let mut recorded = false;
     let mut held = owner.holds_fills();
+    let mut announces = true;
     // One unwind boundary holds every turn, so a turn that unwinds ends the loop, and a turn that completes
     // crosses no boundary of its own.
     let turns = contain(|| {
@@ -1302,6 +1308,12 @@ where
             let line = (&mut recorded, &mut *record);
             if let Some(exit) = turn(gate, &mut owner, stop, at, &mut duties, line) {
                 break exit;
+            }
+            if announces {
+                announces = false;
+                if let Some(left) = owner.window_wait_left() {
+                    window_wait(&owner, (at, left), &mut *record);
+                }
             }
             if held || (unwritten && recorded) {
                 let holds = owner.holds_fills();
@@ -1438,6 +1450,25 @@ fn record_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         // go through `write_all`, which offers the line again for as long as the sink answers `Interrupted`.
         let _ = record.write(line.as_bytes());
     }
+}
+
+/// WINDOW-WAIT (`storage::volume::fence`): the line of an owner whose first serving turn ends with its reads still
+/// closed behind the serving window of the host its sequence displaced. `until` is the turn's time plus what the
+/// serving clock still counts to the close, so it stands on the timeline of `at`, as the other lines' times do.
+#[cold]
+fn window_wait<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+    (at, left): (u64, u64),
+    record: &mut dyn std::io::Write,
+) {
+    let tenure = owner.tenure();
+    let (g, a) = (tenure.generation().get(), tenure.epoch().get());
+    let until = at.saturating_add(left);
+    let line = format!(
+        "window-wait g {g} a {a} until {until} at {at}: this owner displaced another host and answers nobody \
+         until that host's serving window has passed\n"
+    );
+    let _ = record.write(line.as_bytes());
 }
 
 #[cold]

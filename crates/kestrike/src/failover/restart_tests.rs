@@ -5257,3 +5257,75 @@ fn a_served_poll_reads_no_own_entry_from_a_key_after_a_legacy_prefix_left() {
     );
     assert_eq!(served_poll(admitted, &later, None), Verdict::Unobserved);
 }
+
+/// WINDOW-WAIT (`storage::volume::fence`) over the restart's record. A restart behind this host's own earlier
+/// process and a hand-over's target, whose predecessor's pair pins a live attach, state no displaced host in
+/// generation 1 and behind a named checkpoint. A restart whose arm preempts a holder that pins its host's marked
+/// entry states one under the same record, and so does a restart of a later generation whose record names no
+/// checkpoint.
+#[test]
+fn a_restart_states_a_displaced_host_behind_an_ended_pair_of_another_host_or_a_flip_nobody_served()
+{
+    use crate::failover::records::NamedCheckpoint;
+    use crate::net::ownership::ShardGeneration;
+    let run = |shard: ShardRecord, volume: VolumeRecord, entries: Option<Vec<Registrant>>| {
+        let store = self::store(shard, volume);
+        let mut card = Card::new();
+        if let Some(entries) = entries {
+            card.entries = entries;
+        }
+        let restarted = restart().run(&mut client(&store), &sample(), &mut card);
+        restarted.expect("the restart reaches its boundary")
+    };
+    let first = |attempts: u32| ShardRecord {
+        generation: ShardGeneration::new(1).unwrap(),
+        ..shard_record(attempts)
+    };
+    let named = |attempts: u32| {
+        let record = shard_record(attempts);
+        ShardRecord {
+            checkpoint: Some(NamedCheckpoint {
+                slot: 1,
+                session: crate::net::ownership::session_of(record.generation.get() as u32, 4),
+                capture: 3,
+                units: 2,
+            }),
+            cut: 5,
+            ..record
+        }
+    };
+    let beside = || {
+        let unheld = Registrant {
+            holder: false,
+            ..holder(own(), 1)
+        };
+        vec![unheld, holder(standby_pair(), 2)]
+    };
+    let handed = || {
+        crate::failover::takeover::tests::lineage_on(
+            volume_id(),
+            (standby_host(), standby_pair()),
+            &[(host(), own())],
+        )
+    };
+    let marked = || {
+        let mut marked = standby_attach_ended(Some(instance_of(1)));
+        marked.push(EventKind::Detach, standby_host(), ERA).unwrap();
+        marked
+    };
+
+    for record in [first(2), named(2)] {
+        let own_again = run(record, volume_record(), None);
+        assert!(!own_again.lineage() && !own_again.displaced());
+    }
+    for record in [first(5), named(5)] {
+        let target = run(record, handed(), Some(vec![holder(standby_pair(), 1)]));
+        assert!(target.lineage() && !target.displaced());
+    }
+    for record in [first(4), named(4)] {
+        let over = run(record, marked(), Some(beside()));
+        assert!(over.lineage() && over.displaced());
+    }
+    assert!(shard_record(2).generation.get() > 1 && shard_record(2).checkpoint.is_none());
+    assert!(run(shard_record(2), volume_record(), None).displaced());
+}

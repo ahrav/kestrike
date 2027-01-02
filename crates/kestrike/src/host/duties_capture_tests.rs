@@ -8464,3 +8464,197 @@ fn a_lent_fill_ahead_of_the_first_publish_takes_no_unit_of_an_expired_omitted_en
         "object 9 lay in {old:?} and the fill in {units:?}"
     );
 }
+
+/// WINDOW-WAIT through the host's serving turns, on the road of a flip. A first acquisition of generation 3
+/// stands behind a flip, so its owner waits from its gate's crossing: every serving turn below the close reads
+/// the machine `Recovering`, sends no datagram and leaves the duties' open where it was; the turn that reaches the
+/// close opens the reads; and the client's get is answered behind it. The line names the close on the turn clock.
+/// The stage's owners state a window of 10 s, and 10,000,000 times 1,226,000 over 774,000 is 15,839,793.28, so the
+/// wait is 15,839,794 us. The same acquisition with the wait left out serves at its first turn, and so does one of
+/// generation 1 with the wait on, which has nobody ahead of it.
+#[test]
+fn a_first_acquisition_behind_a_flip_waits_through_its_serving_turns_and_serves_at_its_close() {
+    use crate::failover::serving::State;
+    use crate::host::serve::loop_tests::{ROUND_CAP, ROUND_US};
+    use crate::net::ownership::ShardGeneration;
+    const WAIT_US: u64 = 15_839_794;
+    let first_generation = || {
+        let shard = ShardRecord {
+            generation: ShardGeneration::new(1).expect("generation 1"),
+            ..fresh_tests::shard_record(0)
+        };
+        let volume = VolumeRecord {
+            layout: layout(),
+            ..fresh_tests::volume_record()
+        };
+        fresh_tests::store(shard, volume)
+    };
+    for (generation, waits) in [(3, true), (3, false), (1, true)] {
+        let row = format!("generation {generation}, the wait on: {waits}");
+        crate::host::serve::loop_tests::WAITS.set(waits);
+        let store = match generation {
+            1 => first_generation(),
+            _ => fresh_store(),
+        };
+        ROUND_CAP.set(200_000);
+        staged_fresh(store, |mut stage| {
+            let mut duties = super::step_tests::step_duties(&stage, None);
+            let turns = std::cell::RefCell::new(Vec::new());
+            let asked: Cell<Option<RequestId>> = Cell::new(None);
+            let answered = Cell::new(None);
+            let (served, record) = stage.serve_until(
+                |rounds, _, stop| {
+                    let active = rounds.client.borrow().state() == SessionState::Active;
+                    if active && asked.get().is_none() {
+                        asked.set(Some(rounds.get(9)));
+                    }
+                    let outcome = asked
+                        .get()
+                        .and_then(|id| rounds.fetched(id, &mut Vec::new()));
+                    if let Some(outcome) = outcome {
+                        answered.set(Some(outcome));
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+                |owner, now| {
+                    let exit = duties.turn(owner, now);
+                    let sent = owner.report().sent;
+                    (turns.borrow_mut()).push((now, owner.authority_state(), sent, duties.open));
+                    exit
+                },
+            );
+            ROUND_CAP.set(20_000);
+            assert_eq!(served.exit, Exit::Stopped, "{row}");
+            assert_eq!(
+                answered.get(),
+                Some(Fetched::Missing),
+                "{row}: an empty index answers"
+            );
+            let turns = turns.into_inner();
+            let serving = turns.iter().position(|turn| turn.1 == State::Serving);
+            let serving = serving.expect("the owner served");
+            let line = record.lines().find(|line| line.starts_with("window-wait "));
+            if !waits || generation == 1 {
+                assert_eq!((serving, line), (0, None), "{row}");
+                return;
+            }
+            let line = line.expect("the owner's line of its wait");
+            let word = |name: &str| -> u64 {
+                let mut words = line.split([' ', ':']).skip_while(|word| *word != name);
+                words
+                    .nth(1)
+                    .and_then(|word| word.parse().ok())
+                    .expect("a tick")
+            };
+            let (until, at) = (word("until"), word("at"));
+            assert_eq!(
+                at, turns[0].0,
+                "{row}: the line stands behind the first serving turn"
+            );
+            assert!(
+                (WAIT_US..=at + WAIT_US).contains(&until),
+                "{row}: the close lies one wait behind the crossing, which the first turn follows: {line}"
+            );
+            for (now, state, sent, open) in &turns[..serving] {
+                assert!(*now < until, "{row}: a turn below the close");
+                assert_eq!(
+                    (*state, *sent, *open),
+                    (State::Recovering, 0, Open::Due),
+                    "{row} at {now}"
+                );
+            }
+            let reached = turns[serving].0;
+            assert!(
+                (until..until + ROUND_US).contains(&reached),
+                "{row}: the turn at {reached} reached the close at {until}"
+            );
+        });
+        crate::host::serve::loop_tests::WAITS.set(false);
+    }
+}
+
+/// WINDOW-WAIT through the host's serving turns, on the road of a restart over an ended pair. C took the warm
+/// volume over from A, so A's pair stands in the volume record behind its marked entry, and C's next process comes
+/// up by the host's own restart, whose self preempt finds that pair: the restart states the displaced host, and
+/// its owner waits from the serving clock's reading behind that preempt. Every serving turn below the close reads
+/// the machine `Recovering` and sends no datagram, the turn that reaches the close opens the reads, and the line
+/// names the close on the turn clock. The stage states a window of 10 s, whose wait is 15,839,794 us, as the first
+/// acquisition's case works it. The same restart behind the harness's own start, which leaves the wait out,
+/// serves at its first turn and writes no line.
+#[test]
+fn a_restart_over_another_host_s_ended_pair_waits_through_its_serving_turns_and_serves_at_its_close()
+ {
+    use crate::failover::serving::State;
+    use crate::host::recover_tests::Identity;
+    use crate::host::serve::loop_tests::{
+        ROUND_CAP, ROUND_US, WAITS, staged_restart_as, take_over,
+    };
+    const WAIT_US: u64 = 15_839_794;
+    let _window = crate::host::inputs_tests::Windowed::of(10_000_000);
+    for waits in [true, false] {
+        let (store, media) = crate::host::serve::tests::warm_volume();
+        let registry = own_holds();
+        take_over(&registry, &media, &store);
+        WAITS.set(waits);
+        ROUND_CAP.set(200_000);
+        staged_restart_as(
+            Identity::standby(),
+            ((store, media), registry),
+            |mut stage| {
+                let turns = std::cell::RefCell::new(Vec::new());
+                let served_at = Cell::new(false);
+                let (served, record) = stage.serve_until(
+                    |_, _, stop| {
+                        if served_at.get() {
+                            stop.store(true, Ordering::Release);
+                        }
+                    },
+                    |owner, now| {
+                        let sent = owner.report().sent;
+                        let state = owner.authority_state();
+                        served_at.set(served_at.get() || state == State::Serving);
+                        (turns.borrow_mut()).push((now, state, sent));
+                        None
+                    },
+                );
+                ROUND_CAP.set(20_000);
+                assert_eq!(served.exit, Exit::Stopped, "the wait on: {waits}");
+                let turns = turns.into_inner();
+                let serving = turns.iter().position(|turn| turn.1 == State::Serving);
+                let serving = serving.expect("the owner served");
+                let line = record.lines().find(|line| line.starts_with("window-wait "));
+                if !waits {
+                    assert_eq!((serving, line), (0, None), "the wait left out");
+                    return;
+                }
+                let line = line.expect("the owner's line of its wait");
+                let word = |name: &str| -> u64 {
+                    let mut words = line.split([' ', ':']).skip_while(|word| *word != name);
+                    words
+                        .nth(1)
+                        .and_then(|word| word.parse().ok())
+                        .expect("a tick")
+                };
+                let (until, at) = (word("until"), word("at"));
+                assert_eq!(
+                    at, turns[0].0,
+                    "the line stands behind the first serving turn"
+                );
+                assert!(
+                    (WAIT_US..=at + WAIT_US).contains(&until),
+                    "the close lies one wait behind the preempt, which the first turn follows: {line}"
+                );
+                for (now, state, sent) in &turns[..serving] {
+                    assert!(*now < until, "a turn below the close");
+                    assert_eq!((*state, *sent), (State::Recovering, 0), "at {now}");
+                }
+                let reached = turns[serving].0;
+                assert!(
+                    (until..until + ROUND_US).contains(&reached),
+                    "the turn at {reached} reached the close at {until}"
+                );
+            },
+        );
+        WAITS.set(false);
+    }
+}

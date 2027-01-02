@@ -543,6 +543,11 @@ impl<'a> Takeover<'a> {
             (session, fenced, recorded, pin.1),
             self.restart.intervals,
         )
+        // WINDOW-WAIT: the preempt above named another host's key.
+        .map(|taken| Restarted {
+            displaced: true,
+            ..taken
+        })
         .map_err(|refused| refuse(Check::Coverage(refused)))
     }
 

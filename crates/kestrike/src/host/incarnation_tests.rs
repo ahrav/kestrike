@@ -849,6 +849,11 @@ fn incarnation_over(
     drive: Drive<'_>,
     volume: &Storage<TestPlatform>,
 ) -> Ran {
+    // WINDOW-WAIT: a drive scripts its tenure from the first serving turn and speaks of the incarnation, so the
+    // harness leaves the wait out for the run, whose connect and attach gate lie inside it. No case behind it
+    // holds anything of the wait unless it sets `WAITS` of the stage harness.
+    let _unwaited =
+        (!crate::host::serve::loop_tests::WAITS.get()).then(crate::storage::window_wait_left_out);
     let Drive {
         exit,
         halted,

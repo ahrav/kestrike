@@ -182,6 +182,11 @@ fn brought_up<'s, 'a, 'm>(
 ) -> Owner<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>> {
     let mut budget = EngineBudget::new(1 << 26);
     let link = crate::host::link::Link::default();
+    // WINDOW-WAIT: a case of the host gate takes its tenure from the first serving turn and speaks of the gate,
+    // so the harness leaves the wait out where the attach gate is crossed, in this bring-up. No case behind it
+    // holds anything of the wait unless it sets `WAITS` of the stage harness.
+    let unwaited =
+        (!crate::host::serve::loop_tests::WAITS.get()).then(crate::storage::window_wait_left_out);
     let brought = inline(|| {
         bring_up(
             (gate, &Source::INITIAL),
@@ -194,6 +199,7 @@ fn brought_up<'s, 'a, 'm>(
             unread(&link),
         )
     });
+    drop(unwaited);
     let owner =
         brought.unwrap_or_else(|unbrought| panic!("the bring-up ended {:?}", unbrought.exit));
     assert_eq!(
