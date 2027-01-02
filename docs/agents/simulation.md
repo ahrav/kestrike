@@ -1488,6 +1488,10 @@ date of the oldest `unmeasured` row of any family on `main`:
 for family in storage net failover; do git blame --first-parent --line-porcelain origin/main -- "verification/reach/$family.json" | awk '/^committer-time / { t = $2 } /^\t.*"state":"unmeasured"/ { print t }'; done | sort -n | head -1 | xargs -r -I{} date -u -d @{} +%F
 ```
 
+The date is that of the last change of the row's line, which a `sync` that
+moves a site writes again, so the row can be older: the named run, whose
+commit `oracle::reach_guard_tests` prints, bounds its age from above.
+
 When a row stays `unmeasured` for more than seven days, open a ticket for the
 measurement; its lead measures again. The pull-request tier checks
 neither the number nor the age of `unmeasured` rows. To measure, run this

@@ -4753,8 +4753,13 @@ a command line of another form. The case
 both words with 91 rows recorded from the script's two inline programs, two of which hold the tool's own
 lines on a violation where the program said less, and the cases of
 `verification/reach/tool/tests/measure.rs` run the script over the tool through a stand-in launcher that
-starts this checkout's. Two differences stand: a last root or a width outside 64 bits is refused, and a
-profile name is matched as it stands, where the program read `*`, `?` and `[` in it as a glob.
+starts this checkout's. Five differences from the inline program stand. A last root or a width outside 64
+bits is refused. A profile name is matched as it stands, where the program read `*`, `?` and `[` in it as a
+glob. The run's record states the count of `cluster-extent`, an operand that the program did not take; the
+replay takes that member out of the tool's record ahead of its comparison. A count that the run states and a
+sweep's manifest does not hold ends the tool. A violation's line names what runs the root again, and a stop
+names the first bad root of each batch and every violation that the tool read, where the program named the
+first bad root alone.
 
 ### The GenMC recipe's record
 
