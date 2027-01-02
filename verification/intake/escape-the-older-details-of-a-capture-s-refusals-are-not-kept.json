@@ -1,0 +1,19 @@
+{
+  "id": "escape-the-older-details-of-a-capture-s-refusals-are-not-kept",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/bind/eni.rs",
+    "function": "addressed"
+  },
+  "defect": "The clause is not kept on the input that the case in `note` plays with the address word that holds a NUL byte: the case asserts there a refusal with the detail `ip`.",
+  "property": {
+    "text": "a scope other than global, a label other than the device's name, peer, deprecated, an unrecognized address word, a route in a table other than main, a local-table entry of another address, an IPv6 route other than the kernel's own entries of the device (fe80::/64 and the local entry of its one link-local address, and the local table's multicast ff00::/8, which the capture admits with or without a link-local address), an IPv4 or IPv6 rule naming the device, an altname or one of its addresses and any IPv6 address beyond one link-local refuse with the detail naming them",
+    "place": "obligation",
+    "pointer": "eni-unrepresented-state-refuses"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "bind::eni_tests::an_unreplayable_captured_address_word_refuses. The case captures one address of the fixture's device over the fake kernel, so it shows nothing of the clause's other refusals and nothing of a bind."
+}

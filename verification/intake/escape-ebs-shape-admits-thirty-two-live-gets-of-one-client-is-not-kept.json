@@ -1,0 +1,19 @@
+{
+  "id": "escape-ebs-shape-admits-thirty-two-live-gets-of-one-client-is-not-kept",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/storage/device/shape.rs",
+    "function": "AttachShape::admit_derived"
+  },
+  "defect": "The clause is not kept on the input that the row `joined` of the case in `note` plays: the case asserts there a refusal `Departs` with the member `WriteJoin`, the value 0 and the shape's 262,144.",
+  "property": {
+    "text": "under the serving gate an attach is admitted only where its storage, its arena's buffer lengths and its table depth hold the shape's members exactly, 40 read operations, 32 read commands, no read-ahead, buffers of 262,144 bytes, a table of 40 slots, one metadata command and no write joining: a composition that departs in one member is refused Departs with that member, the value it holds and the shape's, and a composition of eight read operations, eight read commands and a table of 16 is refused at its read operations, the first member that departs, with the driver returned and no volume attached; over the shape an owner of 40 request slots under a PUT cap of two starts, and with 43 slots, one more past the cap than the 40 read operations, the start is refused Capacity over the read operations alone and returns the volume, whose table is 40 deep, whose write share is 5 and whose read shape holds 40 records; under the started owner one client holds 32 GETs of 32 keys live at once: while the device executes no command it holds a command of 32 distinct read operations, the owner's census reads 32 active requests and no GET is refused for pressure, and once the device runs each GET completes with its object's bytes",
+    "place": "obligation",
+    "pointer": "attach-shape-follows-the-kind-held-to-the-grant"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "host::gate::tests::the_serving_gate_refuses_each_input_that_departs_from_the_shape. The case is a call of the gate and runs no owner, no PUT and no GET, so it shows nothing of the clause's words on the owner that starts over the shape and on its live GETs."
+}

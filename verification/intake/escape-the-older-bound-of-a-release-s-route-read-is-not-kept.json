@@ -1,0 +1,19 @@
+{
+  "id": "escape-the-older-bound-of-a-release-s-route-read-is-not-kept",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/bind/binder.rs",
+    "function": "Binder::restore_net_at"
+  },
+  "defect": "The clause is not kept on the input that the case in `note` plays with the complete listing that passes the bound of a tool run by itself: the case asserts there that the release fails at its `network` step with `FileTooLarge`, ahead of every route command and with the record kept.",
+  "property": {
+    "text": "the read's run alone captures up to twice the output bound of a tool run",
+    "place": "obligation",
+    "pointer": "eni-supported-network-round-trip"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "bind::release_same_key_tests::a_route_listing_past_the_bound_of_a_tool_run_fails_the_network_step_with_the_record_kept. The case shows one listing past the bound, and the clause's combined bound is replaced through the whole read, not at that listing alone."
+}

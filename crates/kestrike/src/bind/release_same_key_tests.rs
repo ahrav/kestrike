@@ -1033,9 +1033,16 @@ fn a_route_read_takes_the_eni_s_name_whole_where_it_holds_an_at_sign() {
 /// another device and run no command for the recorded one. Where the
 /// second interface is named `data\u{fffd}red` and holds its prefix route
 /// under the recorded key ahead of the ENI's, that route is another
-/// device's: the release runs no route command and removes the record. A
-/// read that took the two names for one, as one that compared them up to
-/// the replacement character would, would replace the route there.
+/// device's: the release reads the complete listing, runs no route
+/// command and removes the record. A read that took the two names for
+/// one, as one that compared them up to the replacement character would,
+/// would replace the route there. Beside the same two links and the
+/// second interface's local-table entry, with no route of that interface
+/// under the recorded key, the release replaces the recorded route as the
+/// first does. A read of the links that gave the ENI no name there, as
+/// one that took the two names for one would, would leave the ENI's route
+/// to another device and run no command, as the release ahead of this one
+/// runs none.
 #[test]
 fn a_release_takes_the_eni_s_name_whole_where_it_holds_the_replacement_character() {
     let named = links_naming(6, "data\u{fffd}blue");
@@ -1053,9 +1060,22 @@ fn a_release_takes_the_eni_s_name_whole_where_it_holds_the_replacement_character
         [OTHER_PREFIX, OTHER_LOCAL].map(|line| line.replace("dev ens7", "dev data\u{fffd}red"));
     let seen = released_beside_the_key(&beside, &format!("{other}{own}{local}"));
     assert_eq!(
+        (
+            seen.answer.clone(),
+            seen.kept,
+            seen.route_commands(),
+            seen.ran(HOST_ROUTES),
+        ),
+        (Ok(()), false, vec![], true),
+        "(the answer, the record kept, the route commands, the complete listing read) beside the \
+         second interface's route under the other name: {:?}",
+        seen.runs
+    );
+    let seen = released_beside_the_key(&beside, &format!("{own}{local}"));
+    assert_eq!(
         (seen.answer.clone(), seen.kept, seen.route_commands()),
-        (Ok(()), false, vec![]),
-        "beside the second interface's route under the other name: {:?}",
+        (Ok(()), false, vec![route("replace", PREFIX_ROUTE).as_str()]),
+        "beside the second interface under the other name, with no route of it under the key: {:?}",
         seen.runs
     );
 }
@@ -1160,20 +1180,24 @@ fn a_release_reads_no_route_and_no_table_witness_behind_an_alias_s_newline() {
             error.contains("InvalidData")
                 && error.contains("neither the device's own listing nor the complete listing")
         });
+        let commands: Vec<String> = (seen.route_commands().into_iter())
+            .map(str::to_owned)
+            .collect();
         (
             seen.failed_ahead_of_the_routes() && tables,
             seen.answer.is_ok() && !seen.kept,
-            seen.route_commands().len(),
+            commands,
         )
     };
     let witnessed = format!("{NAMED_TABLE_ROUTE}{OTHER_LOCAL}");
+    let replaced = vec![route("replace", PREFIX_ROUTE)];
     for alias in [Some(entry), Some("x\n"), Some("x\n8: y: table local"), None] {
         assert_eq!(
             [
                 released(alias, NAMED_TABLE_ROUTE),
                 released(alias, &witnessed)
             ],
-            [(true, false, 0), (false, true, 1)],
+            [(true, false, vec![]), (false, true, replaced.clone())],
             "the alias {alias:?}: (failed ahead of the routes for the tables, ended Ok with the record \
              removed, the route commands) beside the named table's route alone and beside a route that \
              lists its table"

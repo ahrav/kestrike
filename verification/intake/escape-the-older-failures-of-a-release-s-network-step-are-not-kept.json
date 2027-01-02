@@ -1,0 +1,19 @@
+{
+  "id": "escape-the-older-failures-of-a-release-s-network-step-are-not-kept",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/bind/binder.rs",
+    "function": "Binder::listed_eni"
+  },
+  "defect": "The clause is not kept on the input that the case in `note` plays with the alias whose second line reads as a local-table entry of the loopback device, beside the route that lists its table: the case asserts there that the release ends `Ok`, removes the record and runs the one `replace` of the recorded prefix route as its only route command.",
+  "property": {
+    "text": "a failed read, one whose output is no valid UTF-8 among them, a line of either route listing the reader cannot read, a read with a line behind its first link line that no index leads or with two lines led by the device's index, a read that lists no device at the device's index, a read that lists another device under the word the read names the device by, a link line at the device's index that names another MAC than the recorded one and, for a record that holds a route, listings in which no route without an encapsulation block lists a table fail the network step with the record kept, behind the addresses and ahead of every route command",
+    "place": "obligation",
+    "pointer": "eni-supported-network-round-trip"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "bind::release_same_key_tests::a_release_reads_no_route_and_no_table_witness_behind_an_alias_s_newline. The case scripts the tool's output for releases of the fixture's one ENI over the fake kernel, so it shows nothing of a release beside other listings, beside another link or behind a refused command."
+}

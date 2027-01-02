@@ -1,0 +1,19 @@
+{
+  "id": "escape-the-older-refusals-of-a-release-are-not-kept",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/bind/binder.rs",
+    "function": "Binder::listed_eni"
+  },
+  "defect": "The clause is not kept on the input that the case in `note` plays in its first release, of an ENI that both link listings name with the replacement character: the case asserts there that the release ends `Ok`, removes the record and runs the one `replace` of the recorded prefix route as its only route command.",
+  "property": {
+    "text": "it shares four refusals with the capture, a route the reader marks as holding a program's annotation in the device's own listing or in the complete listing, a line of either route listing the reader cannot read, a line behind its first link line that no index leads and, for a record that holds a route and where none of the others answers first, route listings in which no route without an encapsulation block lists a table, and applies no other admission rule of the capture; of its own it refuses a link line of the device whose word holds an at sign or the replacement character; each of the five fails the release at its network step with the record kept",
+    "place": "obligation",
+    "pointer": "eni-unrepresented-state-refuses"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "bind::release_same_key_tests::a_release_takes_the_eni_s_name_whole_where_it_holds_the_replacement_character. The case scripts the tool's output for releases of the fixture's one ENI over the fake kernel, so it shows nothing of a release beside other listings, of such a name in sysfs or behind a refused command."
+}

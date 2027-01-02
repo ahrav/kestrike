@@ -1,0 +1,19 @@
+{
+  "id": "escape-the-older-refusal-of-a-line-behind-a-capture-s-route-listings-is-not-kept",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/bind/eni.rs",
+    "function": "Host::net_state_pass"
+  },
+  "defect": "The clause is not kept on the input that the case in `note` plays with the label of two lines: the case asserts there a refusal with the detail `label`.",
+  "property": {
+    "text": "a line behind the capture's route listings that no index leads, as the words behind a newline of an address's label, of the device name a rule selects by or of a link's alias print, refuses with the detail text, and no word of it is read as a route",
+    "place": "obligation",
+    "pointer": "eni-unrepresented-state-refuses"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "bind::eni_tests::the_capture_reads_no_route_and_no_table_witness_behind_a_label_s_or_an_alias_s_newline. The case captures the fixture's device over the fake kernel beside the listings it scripts, so it shows nothing of a capture beside other listings and nothing of a bind."
+}
