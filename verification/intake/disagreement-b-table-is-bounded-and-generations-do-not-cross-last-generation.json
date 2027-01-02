@@ -1,0 +1,9 @@
+{
+  "id": "disagreement-b-table-is-bounded-and-generations-do-not-cross-last-generation",
+  "kind": "disagreement",
+  "sources": [
+    "verification/obligations.json, record b-table-is-bounded-and-generations-do-not-cross, as it stood at the first parent of commit bce20d1402aa96865b3ba862d48242697f8a7e24: \"It holds the reused entry by concrete calls: at every initial generation below the last the table accepts the calls, the second request takes the first one's entry at a higher generation and the first ticket's take reads Gone; at the last generation, and there alone, the first ticket retires its entry and the second submit is refused\"",
+    "verification/obligations.json, record b-table-is-bounded-and-generations-do-not-cross: \"It holds the reused entry by concrete calls: at every initial generation below the last the table refuses none of the calls, the second request takes the first one's entry at a higher generation and the first ticket's take reads Gone; at the last generation no second request stands on the entry at a higher generation. That an entry whose last generation a ticket named is retired, and that the submit behind it is refused, is held by the enumeration alone (the record b-table-holds-over-every-sequence-of-six-calls)\""
+  ],
+  "disagrees": "The older text holds by this record's concrete calls that at the last generation, and there alone, the first ticket retires its entry and the second submit is refused. The record leaves both to the enumeration of six calls. The older promise is still owed. No notice stands: no case of the tree shows the promise broken."
+}

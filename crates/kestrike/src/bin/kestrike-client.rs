@@ -465,64 +465,18 @@
 //!   `Contained`, a failed put of any status and a put that may have
 //!   published among them, it rests 5 ms and submits the same key, version
 //!   and bytes as a new write, while that leaves time ahead of the step's
-//!   deadline. It ends at the first `Published` or at that limit, with the
-//!   last attempt's ending as its answer, and its reply states the count
-//!   of its attempts as `attempts` and, for a put that did not publish,
-//!   the owner's status of its latest attempt that ended `Failed` as
-//!   `refused`, whatever the last attempt's ending: an attempt the limit
-//!   cut says nothing of the owner.
-//!   NOT KEPT for the end of a put of which an attempt was
-//!   started behind its first `Published` one: that attempt's
-//!   session was not read and time was left for the rest
-//!   and a further attempt, so the word put again, shown by the case
-//!   `a_put_that_published_unread_and_was_then_left_unanswered_replies_with_its_published_attempt`
-//!   of `crates/kestrike/src/native/hosted/words_tests.rs`. NOT KEPT
-//!   for the end at a submit that the table refused for another cause
-//!   than want of a free entry: no wait follows such a refusal and
-//!   the word ends at once, at neither the first `Published` nor the
-//!   limit, and no case holds that end. NOT KEPT for the answer of
-//!   a put of which some attempt ended `Published` and the final one
-//!   did not: the answer is the ending of the latest attempt that ended
-//!   `Published`, so the reply of a service that is not contained reads
-//!   `ok`, shown by the first case. NOT KEPT for the count of attempts in
-//!   two replies: that of a service that reads contained behind the step,
-//!   `failed code=check:contained` with no other pair, shown by the case
-//!   `every_step_of_a_contained_runtime_replies_the_one_contained_error`
-//!   of that file, and that of a put behind kept puts that fill a
-//!   frame, `failed code=check:frame` with no submit, shown by the case
-//!   `a_put_behind_a_history_that_fills_the_frame_is_refused_ahead_of_its_submit`
-//!   of that file. Kept for the end of every other put: of one whose
-//!   first `Published` attempt had its session read, shown by the case
-//!   `a_put_whose_attempt_began_with_no_session_states_the_session_it_published_under`
-//!   of that file; of one whose first `Published`
-//!   attempt left no time for the rest and a further
-//!   attempt, which ends at the limit, shown by the case
-//!   `a_put_whose_owner_was_replaced_ahead_of_the_second_read_of_its_row_states_no_session`
-//!   of that file; and of one of which an attempt ended
-//!   `Stopped` or `Contained`, behind which the older sentence
-//!   submits nothing, by the ending alone, shown by the case
-//!   `the_put_word_submits_again_behind_each_ending_but_published_stopped_and_contained`
-//!   of that file. Kept for the answer of a put whose final attempt
-//!   ended `Published`, as the two cases of the kept end show,
-//!   and of a put of which no attempt did, whose answer is its last
-//!   attempt's ending beside the status of its latest refusal: the cases
-//!   `a_put_the_owner_refuses_is_put_again_and_its_reply_names_the_last_status`
-//!   and
-//!   `a_put_refused_and_then_left_unanswered_names_the_status_of_its_latest_refusal`
-//!   of that file hold that such a reply reads `failed` with two attempts
-//!   or more and the status of the latest refusal, the second that its put
-//!   fact is no `Failed`, and no case holds that the fact names the last
-//!   attempt's ending. Kept for the count of attempts in the reply of a
-//!   put that made an attempt and whose service does not read contained
-//!   behind it. It ends at
-//!   the first attempt that ends `Published` with the
+//!   deadline. It ends at the first attempt that ends `Published` with the
 //!   same session read ahead of its submit and behind its completion, as
 //!   stated below; at an attempt that ends `Stopped` or `Contained`; at a
 //!   submit the table refuses for another cause than want of a free
 //!   entry; or at that limit. Its answer is the ending of its last attempt
 //!   that ended `Published`, or of its last attempt where none did: the
 //!   put fact and its `us` are of that attempt, which need not be the
-//!   last. An attempt is one turn of the word at
+//!   last. Its reply states the count of its attempts as `attempts`
+//!   and, for a put that did not publish,
+//!   the owner's status of its latest attempt that ended `Failed` as
+//!   `refused`, whatever the last attempt's ending: an attempt the limit
+//!   cut says nothing of the owner. An attempt is one turn of the word at
 //!   its put, to one ending: a submit the table refused
 //!   for want of a free entry, and a request that ended with nothing sent,
 //!   are offered again after 1 ms inside the attempt and counted with it,
@@ -560,6 +514,15 @@
 //!   cause than want of a free entry, and at the step's limit, which asks
 //!   a limit that ends within the rest behind the second read or ahead of
 //!   the first later attempt that publishes so.
+//!   An older promise of this place, still owed: It ends at the first
+//!   `Published` or at that limit, with the
+//!   last attempt's ending as its answer, and its reply states the count
+//!   of its attempts as `attempts` and, for a put that did not publish,
+//!   the owner's status of its latest attempt that ended `Failed` as
+//!   `refused`, whatever the last attempt's ending: an attempt the limit
+//!   cut says nothing of the owner. The decision
+//!   `docs/decisions/2027-01-02-0523-older-promises-stand-with-their-notices.md`
+//!   holds it.
 //! - `get` reads the fill set and each object a `put` of this start
 //!   published, writes nothing, and passes where each get ended `Complete`
 //!   with the object's exact bytes. It starts no read at or behind the
@@ -661,25 +624,25 @@
 //! four puts read `Published`, the start's put fact holds one put or more
 //! and each of its puts is of the generation that seed and cycle give,
 //! their sum, and reads
+//! `Published`, under `control` the gets of all of them read `Complete` with the digest of
+//! the bytes the seed gives, where an event arm asks of the gets what the
+//! next paragraph states, the miss names the seed's absent key and reads
+//! `Missing`, and `--gets` gets
+//! from `--threads` threads read `Complete` with their objects' digests.
+//! It takes `--threads` and `--gets` as `concurrent-gets` does and exits 2
+//! for a count that word refuses.
+//! An older promise of this place, still owed: `ok` is true only where the
+//! fill set's
+//! four puts read `Published`, the start's put fact holds one put or more
+//! and each of its puts is of the generation that seed and cycle give,
+//! their sum, and reads
 //! `Published`, the gets of all of them read `Complete` with the digest of
 //! the bytes the seed gives, the miss names the seed's absent key and reads
 //! `Missing`, and `--gets` gets
 //! from `--threads` threads read `Complete` with their objects' digests.
-//! NOT KEPT under `restart` and `takeover` for a status in
-//! which a get of another object than the last put's read
-//! `Missing`: `ok` still reads true, with `open` at `cold` where
-//! a get of the fill set missed, shown by the first row of the case
-//! `check_requests_under_an_arm_holds_the_owners_of_the_last_two_puts_and_their_tenures`
-//! of `crates/kestrike/tests/client_cli.rs`, and at `warm` where each
-//! get of the fill set read exact and an earlier put's object missed,
-//! for which that case holds no row. Kept under each arm for a status
-//! with no missing read, shown by that case's row of a restart over a
-//! warm owner, and for the gets of the last put's object, shown by its
-//! row of a restart whose last put read `Missing`; kept under `control`,
-//! shown by its row of a control over a missed fill set. An event arm asks
-//! of the gets what the next paragraph states.
-//! It takes `--threads` and `--gets` as `concurrent-gets` does and exits 2
-//! for a count that word refuses.
+//! The decision
+//! `docs/decisions/2027-01-02-0523-older-promises-stand-with-their-notices.md`
+//! holds it.
 //!
 //! `--arm` names the owner change the checked run went through, `control`,
 //! `restart` or `takeover`; a check that names no arm is a control's, and

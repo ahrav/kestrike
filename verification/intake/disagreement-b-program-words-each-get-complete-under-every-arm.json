@@ -1,0 +1,9 @@
+{
+  "id": "disagreement-b-program-words-each-get-complete-under-every-arm",
+  "kind": "disagreement",
+  "sources": [
+    "verification/obligations.json, record b-program-words, as it stood at the first parent of commit 56b6ef5fa27d9bef74fc449b59e6796bd5b88632: \"ok rests on the client's facts alone, each put Published, each get complete with the expected digest, the miss missing\"",
+    "verification/obligations.json, record b-program-words: \"ok rests on the client's facts alone, each put Published, under the arm control each get complete with the expected digest, the miss missing\""
+  ],
+  "disagrees": "The older text holds each get complete with the expected digest under every arm of check requests. The record holds that under the arm control alone. The older promise is still owed. NOT KEPT: words::check_requests_under_an_arm_holds_the_owners_of_the_last_two_puts_and_their_tenures of the test target client_cli observes, in its first row, that a status under restart whose gets of the fill set and of the first put read Missing is answered with ok true and open at cold."
+}

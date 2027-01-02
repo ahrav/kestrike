@@ -1,0 +1,9 @@
+{
+  "id": "disagreement-b-configuration-refuses-invalid-sizes-slot-refusals-name-the-slots",
+  "kind": "disagreement",
+  "sources": [
+    "verification/obligations.json, record b-configuration-refuses-invalid-sizes, as it stood at the first parent of commit 4d9147f8049b66562e78de4983b828028fb42245: \"the refusals of the request driver's own rule of a slot list over the clients, and of a declared number that is no shard number, name the slots\"",
+    "verification/obligations.json, record b-configuration-refuses-invalid-sizes: \"a slot list that is not one slot which the request driver's own rule takes over the clients is refused under the list at fault, which the same rule names where it is asked over the peers: the slots where the list stands over neither, a declared number that is no shard number and a second slot among them, and the clients where it stands over the peers\""
+  ],
+  "disagrees": "The older text names the slots in each refusal of the driver's rule of a slot list over the clients. The record names the clients where the slot list stands over the peers and not over the clients. The older promise is still owed. NOT KEPT: native::hosted::config_tests::every_bound_of_the_configuration_is_refused_by_its_field_s_name observes that a slot of an owner and its standby with no client for the standby is refused under the field clients."
+}

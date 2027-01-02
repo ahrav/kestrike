@@ -1,0 +1,9 @@
+{
+  "id": "disagreement-b-driver-generic-over-datagrams-no-call-allocates",
+  "kind": "disagreement",
+  "sources": [
+    "verification/obligations.json, record b-driver-generic-over-datagrams, as it stood at the first parent of commit 1da895a25b60566d19067d20d13094408dd54926: \"one BEGIN request field leaves for the put, no call of the driver allocates, and the drained driver holds no entry, no engine request and no lease\"",
+    "verification/obligations.json, record b-driver-generic-over-datagrams: \"one BEGIN request field leaves for the put, the count of this thread's heap allocations (instrument.rs allocations), read ahead of and behind each submit, take and turn of the driver that the scene makes, rises by none over the run, with the simulated link's own allocations kept out of that count, and the drained driver holds no entry, no engine request and no lease\""
+  ],
+  "disagrees": "The older text holds every call of the driver to no allocation. The record holds the count around each submit, take and turn that the scene makes. The older promise is still owed. No notice stands: no case of the tree shows a call of the driver that allocates."
+}

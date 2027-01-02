@@ -546,7 +546,8 @@ ran.
 | `the start failed: the mappings: <file>: the file was written on another instance ...` | The file records another instance than this host. Check that `--mappings` names the file this host's bind wrote. |
 | `the start failed: the mappings: <file>: the boot identity the record names differs from the one this host reads now ...` | The boot identity in the file is another text than the one this host reads now, as a reboot behind the bind leaves it. The start compares the two texts and does not tell which boot came first. The line clears no release and no bind. Read the Entry conditions of `docs/runbooks/failover/RB-bind-volume.md`: they say when this host may take either, and they count a start refused for its mappings among the boot's hosted client starts. |
 | `the mappings' directory: cell-unstopped ...; reboot the host before the next start` | The mark of the boot refused the start under its locks: an earlier start over this mappings' directory kept memory its network device may still reach in this boot, or the mark holds no boot's ID, or the host's boot ID is malformed or does not read while a mark stands. The start removed no record, read no count and called no stage. Start no hosted client on the host, over this directory or another, and run no bind and no release, as "The stop timeout" has it for an unresolved stop: the program itself refuses only the starts that name this mappings' directory. Do not remove the file to pass it: no word of the program lifts the mark. Step 3's Deviation of the bind runbook has the reads of a parked client and the escalation for the host's containment. A start in the next boot removes a mark that holds this boot's ID at the name `cell-unstopped`. One that the line names at `cell-unstopped.<pid>.aside` is stale in the next boot: it gives no refusal of its own there, and no start removes it; while it stands, a start whose process ID is that `<pid>` can take no entry aside, so its removal of another boot's mark and its lift are refused. A mark that holds no boot's ID refuses every start, at either name, until it is removed behind the reboot. |
-| `the mark of the boot was not lifted from the mappings' directory: ...; reboot the host before the next start`, and `the start failed: ... cell-unstopped ...` | The first: the start released, and its mark could not be lifted, so the start ended at 1. Its `end` record holds no word of the mark, so `stop` and `check` answer from that record as they do behind a lifted mark. The mark can stand at its name or at the name `cell-unstopped.<pid>.aside`, and at either it refuses the next start over that directory in this boot. The second: the start's polling thread was refused at the mark and the start took nothing: it could not lay its mark, its own read of the mark refused as the row above has it, it could not list the mappings' directory, the fault that the row of `the mappings' directory: cell-unstopped: listing: <error>` below has, or it could not read an entry there as the directory's own regular file, the fault that the row of `the mappings' directory: cell-unstopped: read: <error>` below has. Each of those rows speaks of a start that removed no record and read no count; the thread's refusal stands behind the removal of the earlier run's records and the first count. Read what the line names in the mappings' directory. A lay that failed behind its link removes the mark it linked; where that removal failed too, the mark can stand, and it then refuses the next start over that directory. NOT KEPT behind a look that found the entry at the mark's name on another mount: the lay tries no removal, and the mark that it linked can stand underneath, shown by the case `a_lay_answers_only_where_its_file_stands_at_the_name_behind_the_directory_s_sync` of `crates/kestrike/src/bind/boot_mark_tests.rs`. Kept behind every other failure of a lay behind its link: the lay tries the removal, shown by that case's rows of a look that the mount's read fails or for which the kernel reports no mount ID, behind each of which the steps of the removal run. A removal that is tried can fail, and the mark can then stay, as the older sentence's second half says. The start's line states the lay's own refusal and not the removal's answer, also where the file that the lay laid had no link left at its look. Where the mark it linked stands, as where that removal failed too, it refuses the next start over that directory in this boot. Hold the first as the row above has it. |
+| `the mark of the boot was not lifted from the mappings' directory: ...; reboot the host before the next start`, and `the start failed: ... cell-unstopped ...` | The first: the start released, and its mark could not be lifted, so the start ended at 1. Its `end` record holds no word of the mark, so `stop` and `check` answer from that record as they do behind a lifted mark. The mark can stand at its name or at the name `cell-unstopped.<pid>.aside`, and at either it refuses the next start over that directory in this boot. The second: the start's polling thread was refused at the mark and the start took nothing: it could not lay its mark, its own read of the mark refused as the row above has it, it could not list the mappings' directory, the fault that the row of `the mappings' directory: cell-unstopped: listing: <error>` below has, or it could not read an entry there as the directory's own regular file, the fault that the row of `the mappings' directory: cell-unstopped: read: <error>` below has. Each of those rows speaks of a start that removed no record and read no count; the thread's refusal stands behind the removal of the earlier run's records and the first count. Read what the line names in the mappings' directory. A lay that failed behind its link removes the mark it linked, except behind a look that found the entry at the mark's name on another mount, where it removes nothing; where the mark it linked stands, as where that removal failed too, it refuses the next start over that directory in this boot. Hold the first as the row above has it. |
+| `the start failed: ... cell-unstopped ...` | An older promise of this place, still owed: A lay that failed behind its link removes the mark it linked; where that removal failed too, the mark can stand, and it then refuses the next start over that directory. The decision `docs/decisions/2027-01-02-0523-older-promises-stand-with-their-notices.md` holds it. |
 | `the mappings' directory: cell-unstopped: listing: <error>` | The start was refused under its locks, at status 1, and removed no record, read no count and called no stage: it could not list its mappings' directory, which it does to find a mark that a removal set aside. The line holds the listing's error and names no reboot: the listing was not made, so it shows neither a mark nor that none stands. A directory whose mode keeps its read from the unit's user is refused at the lock, by another line, so this one is a fault behind the lock, as a limit on the process's open files is. The next start does not meet the line again once the fault has passed. |
 | `the mappings' directory: cell-unstopped: read: <error>`, `the mappings' directory: cell-unstopped.<pid>.aside: read: <error>` | The start was refused under its locks, at status 1, and removed no record, read no count and called no stage: the entry that the line names in its mappings' directory, at which a mark of the boot can stand, did not read as the directory's own regular file. That is the entry at the mark's name or one at a name of the form a removal takes the mark aside to; the start reads that form in any ASCII case, and the line gives the name as the directory lists it. The line holds the read's error: the entry is no regular file or does not read, it stands on another mount than its directory, as a file mounted over the name does, the kernel gives no mount ID for it or for the directory, or the mount of either does not read. Where the mounts differ, the line holds both mount IDs. The line names no reboot: the read gave the start no bytes to judge, so it shows neither a mark of this boot nor that none stands. The row of `the mappings' directory: cell-unstopped ...; reboot the host before the next start` has another refusal, which stands behind a read of the entry: a mark of this boot, a mark that holds no boot's ID, and any mark while the host's boot ID is malformed or does not read. A later start that reads the entry judges it by the boot ID it holds, as that row has it. The refusal left the entry as it stood. Leave it so for whoever reads the fault: under a file mounted over the name stands the directory's own entry, which the start did not read and which can be a mark of this boot. Such a mount can stand in the unit's mount namespace alone, and a mount listing made in another mount namespace, as from an operator's shell, does not show it. |
 | Lines of `stop` | `stop` attempts the words behind `--` ahead of every line it writes, so its refusal does not show that no stop was sent. Two calls attempt no stop. Words the program refuses end at 2 with the usage. `--version` or `-V` ahead of `--` prints the build's revision and formats and ends at that answer's status: 0 where the text went out and the build recorded its revision, 1 otherwise. Read the unit's state, and send no second stop while the first one's outcome is unresolved. |
@@ -580,42 +581,7 @@ recovery"). Three of them shape a caller that reads at a low rate:
   writers. The program's word `put` is such a caller, and the one writer of
   its keys: behind an attempt that ended otherwise than `Published`,
   `Stopped` or `Contained` it rests 5 ms and submits the same key, version
-  and bytes again, until one attempt ends `Published` or `--limit-ms`
-  leaves no time for a further one, and its reply states the count of its
-  attempts.
-  NOT KEPT for a put of which an attempt was started
-  behind its first `Published` one: that attempt's
-  session was not read and time was left for the rest
-  and a further attempt, so the word put again, shown by the case
-  `a_put_that_published_unread_and_was_then_left_unanswered_replies_with_its_published_attempt`
-  of `crates/kestrike/src/native/hosted/words_tests.rs`. NOT
-  KEPT for a submit that the table refused for another cause than
-  `Busy`: no wait follows such a refusal and the word ends at once,
-  with no attempt `Published` and time left, and no case holds
-  that end. NOT KEPT for the count of attempts in two replies:
-  that of a service that reads contained behind the step, `failed
-  code=check:contained` with no other pair, shown by the case
-  `every_step_of_a_contained_runtime_replies_the_one_contained_error`
-  of that file, and that of a put behind kept puts that fill a
-  frame, `failed code=check:frame` with no submit, shown by the case
-  `a_put_behind_a_history_that_fills_the_frame_is_refused_ahead_of_its_submit`
-  of that file. Kept for every other put: for one whose first
-  `Published` attempt had its session read, shown by the case
-  `a_put_whose_attempt_began_with_no_session_states_the_session_it_published_under`
-  of that file; for one whose first `Published` attempt left no time for
-  the rest and a further attempt, where the word ends, shown by the case
-  `a_put_whose_owner_was_replaced_ahead_of_the_second_read_of_its_row_states_no_session`
-  of that file; for one of which an attempt ended
-  `Stopped` or `Contained`, behind which the older sentence
-  submits nothing, by the ending alone, shown by the case
-  `the_put_word_submits_again_behind_each_ending_but_published_stopped_and_contained`
-  of that file; and for one of which no attempt published and no submit
-  was so refused, which is put again to the limit, shown by the case
-  `a_put_the_owner_refuses_is_put_again_and_its_reply_names_the_last_status`
-  of that file. Kept for the count of attempts in the reply of a put that
-  made an attempt and whose service does not read contained behind it. It
-  also puts
-  again behind an attempt that ended
+  and bytes again. It also puts again behind an attempt that ended
   `Published` and whose two reads of the deciding endpoint's row differ,
   since a session that came between them need not have published the put.
   It ends at the first attempt that ends `Published` with the same session
@@ -623,6 +589,16 @@ recovery"). Three of them shape a caller that reads at a low rate:
   at a submit that the table refuses for another cause than `Busy`, or
   where `--limit-ms` leaves no time for a further one, and its reply
   states the count of its attempts.
+  An older promise of this place, still owed:
+  The program's word `put` is such a caller, and the one writer of
+  its keys: behind an attempt that ended otherwise than `Published`,
+  `Stopped` or `Contained` it rests 5 ms and submits the same key, version
+  and bytes again, until one attempt ends `Published` or `--limit-ms`
+  leaves no time for a further one, and its reply states the count of its
+  attempts.
+  The decision
+  `docs/decisions/2027-01-02-0523-older-promises-stand-with-their-notices.md`
+  holds it.
 - **The first request behind a pause can fail while the owner serves.** A
   client with no request in flight sends no probe, and a unit of one owner
   opens a session

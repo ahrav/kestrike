@@ -622,20 +622,6 @@ impl OwnerLock {
     /// removal's answer. Where the removal fails too, the mark stands at its name, stands at the process's
     /// name or is gone with its removal not synced, and a mark at either name refuses the boot's later
     /// starts. Behind the directory's sync the lay looks at the name once more and answers with the mark only
-    /// where the name links the file it laid: [`BootMarkRefusal::Displaced`] where it links another file,
-    /// which stays, and `Step` where it links nothing or the look fails, behind which the lay removes its own
-    /// mark where that still stands.
-    /// NOT KEPT behind a look that found the entry at the mark's name on another mount: the lay
-    /// tries no removal, and the mark that it linked can stand underneath, shown by the case
-    /// `a_lay_answers_only_where_its_file_stands_at_the_name_behind_the_directory_s_sync` of
-    /// `crates/kestrike/src/bind/boot_mark_tests.rs`. NOT KEPT for the answer where the entry that
-    /// the look pinned is the file the lay laid and that file has no link left: the lay answers
-    /// [`BootMarkRefusal::Unlinked`], neither `Displaced` nor `Step`, shown by that case's row of a mark
-    /// unlinked behind the pin. Kept behind every other failure of the look: the lay tries the removal, shown
-    /// by that case's rows of a look that the mount's read fails or for which the kernel reports no mount ID,
-    /// behind each of which the steps of the removal run, and it answers as the sentence says. A removal
-    /// that is tried can fail, and the mark can then stay, as the sentences on the failed directory sync
-    /// say; the lay answers with its own refusal and drops the removal's. That look answers with the mark only
     /// where the directory's own entry at the name, on the directory's mount, is the file it laid:
     /// [`BootMarkRefusal::Displaced`] where the name links another file on that mount, which stays;
     /// [`BootMarkRefusal::Unlinked`] where the entry the look pinned is the file the lay laid and that file
@@ -664,6 +650,11 @@ impl OwnerLock {
     /// every lay, so the state takes reads that fail behind the acquisition. Behind a return of the cleanup
     /// that failed the entry at
     /// the process's name can be another writer's mark, which the mark's name no longer links.
+    /// An older promise of this place, still owed: Behind the directory's sync the lay looks at the name once more and answers with the mark only
+    /// where the name links the file it laid: [`BootMarkRefusal::Displaced`] where it links another file,
+    /// which stays, and `Step` where it links nothing or the look fails, behind which the lay removes its own
+    /// mark where that still stands. The decision
+    /// `docs/decisions/2027-01-02-0523-older-promises-stand-with-their-notices.md` holds it.
     pub fn lay_boot_mark(&self, boot: &str) -> Result<BootMark, BootMarkRefusal> {
         if !formed_boot_id(boot) {
             return Err(BootMarkRefusal::Unformed);

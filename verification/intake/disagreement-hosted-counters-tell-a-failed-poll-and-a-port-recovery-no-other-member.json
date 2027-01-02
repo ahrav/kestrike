@@ -1,0 +1,9 @@
+{
+  "id": "disagreement-hosted-counters-tell-a-failed-poll-and-a-port-recovery-no-other-member",
+  "kind": "disagreement",
+  "sources": [
+    "verification/obligations.json, record hosted-counters-tell-a-failed-poll-and-a-port-recovery, as it stood at the first parent of commit aa1032da0a8a9c71572f640a21a9c568f086d55a: \"the snapshot of a hosted client's counters differs between a runtime whose transport fails the client's receives and sends and one whose owner stays silent, in the count of failed polls and the last failure and in no other member, and nine turns that each fail their receive count nine failed polls\"",
+    "verification/obligations.json, record hosted-counters-tell-a-failed-poll-and-a-port-recovery: \"in the count of failed polls and the last failure and in no other member, each snapshot's count of turns being its rise over the nine stepped turns, since the turns ahead of them run free and their number differs between two runs, and nine turns that each fail their receive count nine failed polls\""
+  ],
+  "disagrees": "The older text compares the two snapshots in every member as taken. The record takes each snapshot's count of turns as its rise over the nine stepped turns. The older promise is still owed. No notice stands: the case native::hosted::runtime_tests::further_counts::a_link_that_fails_the_client_s_calls_reads_otherwise_than_an_owner_that_stays_silent takes each snapshot's rise over the nine stepped turns in the total's place on every run, for both sides, and no case of the tree shows the promise broken."
+}

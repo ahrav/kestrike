@@ -1,0 +1,9 @@
+{
+  "id": "disagreement-b-every-request-ends-once-no-call-allocated",
+  "kind": "disagreement",
+  "sources": [
+    "verification/obligations.json, record b-every-request-ends-once, as it stood at the first parent of commit 1da895a25b60566d19067d20d13094408dd54926: \"the receive view holds no data lease, and no call of the driver allocated\", and in its reference \"the thread's allocation count around every call of the driver\"",
+    "verification/obligations.json, record b-every-request-ends-once: \"the receive view holds no data lease, and the count of this thread's heap allocations (instrument.rs allocations), read ahead of and behind each submit, cancel, take and turn of the driver that the scene makes, rose by none, with the simulated link's own allocations kept out of that count\""
+  ],
+  "disagrees": "The older text holds every call of the driver to no allocation, and its reference counts around every call of the driver. The record holds the count around each submit, cancel, take and turn that the scene makes. The older promise is still owed. No notice stands: no case of the tree shows a call of the driver that allocates."
+}
