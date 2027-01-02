@@ -494,13 +494,18 @@ fn a_registration_whose_rollback_failed_ends_its_case_by_the_abort() {
 /// `taken`. Each child is given one of the two, so neither takes a value from the case's own environment.
 const DETACH: &str = "KESTRIKE_FENCE_BRING_UP_DETACH";
 
-/// A stop that fails behind its proven disable is a failure of its own kind, and a case ends on it under an
-/// abort guard. Each child brings a writer's table up over the scripted driver on a grant that leaves no write,
+/// A stop that fails behind its proven disable is a failure of its own kind, and a case ends on it by an abort
+/// with no panic ahead of it. Each child brings a writer's table up over the scripted driver on a grant that
+/// leaves no write,
 /// so the table's refusal hands its driver to the shared proven stop, and then ends as the cases on the bound
 /// volume end a failed bring-up. Where the script refuses the stop's detach, the failure is of the kind that
-/// may have kept its controller, in the standing words, and the child ends by the guard's abort with the
-/// failure on its standard error. The control's detach is taken: its failure is not of that kind, and the
-/// child ends by the unwind alone, as a failed case does.
+/// may have kept its controller, in the standing words. The child says that failure once, through the bounded
+/// line writer, and aborts: it ends by SIGABRT, its standard error holds the failure as one whole line, which
+/// is the writer's, and no line of a panic, so the line is no panic hook's. An end that said nothing of its own
+/// would leave that line out, and one that panicked ahead of its abort would add the hook's. The control's
+/// detach is taken: its failure is not of that kind, and the
+/// child ends by the unwind alone, as a failed case does, with the failure in its panic's line. The child's
+/// body runs only in a process that was started as a one-case child: it ends in an abort.
 #[test]
 fn a_bring_up_whose_stop_failed_behind_its_proven_disable_ends_its_case_by_the_guards_abort() {
     use crate::exact_child::{ExactChild, Outcome, entered, is_child, report};
@@ -509,6 +514,7 @@ fn a_bring_up_whose_stop_failed_behind_its_proven_disable_ends_its_case_by_the_g
         "a_bring_up_whose_stop_failed_behind_its_proven_disable_ends_its_case_by_the_guards_abort";
     let id = format!("{tests}::{name}");
     if is_child(&id) {
+        crate::exact_child::child_only();
         const BDF: &str = "0000:ab:15.0";
         report(&entered(&id));
         let env = Environment::detached();
@@ -545,8 +551,13 @@ fn a_bring_up_whose_stop_failed_behind_its_proven_disable_ends_its_case_by_the_g
     };
     assert_eq!(*signal, libc::SIGABRT, "{refused:?}");
     assert!(
-        held(stdout, "kept true") && held(stderr, &kept),
+        held(stdout, "kept true") && stderr.contains(&kept),
         "{refused:?}"
+    );
+    let panicked = |line: &String| line.contains("panicked");
+    assert!(
+        !stderr.iter().any(panicked),
+        "a kept failure ends with no panic ahead of its abort: {refused:?}"
     );
     let taken = ended("taken");
     let Outcome::Failed { stdout, stderr, .. } = &taken else {
