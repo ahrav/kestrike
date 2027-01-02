@@ -2842,7 +2842,17 @@ fn each_frame_of_another_link_version_counts_in_the_cell_and_a_child_s_first_one
             assert_eq!(cell.take_other_version(), 3);
             assert_eq!(cell.take_other_version(), 0);
             let serving = status(run_of(&starts[1]), Phase::Serving, Some(Ended::Rerun));
-            assert_eq!(cell.take(), Some(serving));
+            let taken = cell.take().expect("the second child's status");
+            let told = taken.replaced.map(|told| (told.from, told.starts));
+            assert_eq!(told, Some((run_of(&starts[0]), 1)), "the first child's");
+            let replaced = taken.replaced;
+            assert_eq!(
+                taken,
+                Status {
+                    replaced,
+                    ..serving
+                }
+            );
             let told = [
                 "start 1",
                 "status 1 phase=Starting",

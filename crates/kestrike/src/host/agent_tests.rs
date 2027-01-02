@@ -6866,7 +6866,14 @@ fn a_final_status_replaced_untaken_by_a_successor_leaves_the_successor_s_row_and
     assert!(cell.waiting(), "the final status waits for its take");
     assert!(cell.publish(starting(8)), "the successor's publication");
     let taken: Vec<Status> = cell.take().into_iter().collect();
-    assert_eq!(taken, [starting(8)], "the cell kept the later status");
+    let later = Status {
+        replaced: Some(super::super::link::Replaced {
+            from: held.incarnation,
+            starts: 1,
+        }),
+        ..starting(8)
+    };
+    assert_eq!(taken, [later], "the cell kept the later status");
     assert_eq!(cell.take(), None, "the final status is never taken");
     let entries = sealed_entries(&mut agent, REPORT_US, &taken, None);
     let mut both = synced(&records, &first);

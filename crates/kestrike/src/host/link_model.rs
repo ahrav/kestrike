@@ -89,8 +89,9 @@ struct Program {
 }
 
 impl Program {
-    /// Runs the program once, holds it to [`OneLock`] and returns what the publisher's calls and the takes gave.
-    fn run(&self) -> [Vec<Gave>; 2] {
+    /// Runs the program once, holds it to [`OneLock`] and returns what the publisher's calls gave, what the takes
+    /// gave, and what further takes find behind both.
+    fn run(&self) -> [Vec<Gave>; 3] {
         let (cell, mut lock) = (StatusCell::default(), OneLock::default());
         for &status in &self.before {
             assert!(cell.publish(status), "a publication beside no call");
@@ -108,17 +109,18 @@ impl Program {
             "no order of the calls gives {published:?} beside {taken:?}, and leaves {}",
             left.len()
         );
-        [published, taken]
+        let left = left.into_iter().map(|status| Gave::Took(Some(status)));
+        [published, taken, left.collect()]
     }
 }
 
 /// Runs `calls` beside `takes` takes behind the publications `before`, in every execution of the bounds, holds each to
-/// [`OneLock`], and hands `judge` what the two threads' calls gave.
+/// [`OneLock`], and hands `judge` what [`Program::run`] returns.
 fn explored(
     before: &[Status],
     calls: &[Call],
     takes: usize,
-    judge: impl Fn([Vec<Gave>; 2]) + Send + Sync + 'static,
+    judge: impl Fn([Vec<Gave>; 3]) + Send + Sync + 'static,
 ) {
     let program = std::sync::Arc::new(Program {
         before: before.to_vec(),
@@ -209,12 +211,44 @@ fn a_publication_into_one_slot_and_a_take_of_the_other_refuse_neither() {
             "{published:?}"
         )
     };
-    explored(&[last], &[Some(successor)], 1, move |[published, _]| {
+    explored(&[last], &[Some(successor)], 1, move |[published, ..]| {
         accepted(&published)
     });
-    explored(&[starting], &[Some(last)], 1, move |[published, taken]| {
-        accepted(&published);
+    explored(&[starting], &[Some(last)], 1, move |[calls, taken, _]| {
+        accepted(&calls);
         let gave = matches!(taken[..], [Gave::Took(Some(status))] if status == starting);
         assert!(gave, "{taken:?} beside the final status");
     });
+}
+
+/// Runs `calls` beside two takes behind `before`, and holds `starts` to the starts that the taken statuses tell in
+/// each execution that accepts every publication: the ones that a status carries, and its first where the last taken
+/// status was of an earlier run.
+fn told_beside_two_takes(before: &[Status], calls: &[Call], starts: u32) {
+    explored(before, calls, 2, move |[calls, taken, left]| {
+        let accepted = |gave: &Gave| matches!(gave, Gave::Published(_, true));
+        if !calls.iter().all(accepted) {
+            return;
+        }
+        let (mut last, mut count) = (None, 0);
+        for gave in taken.iter().chain(&left) {
+            let Gave::Took(Some(status)) = gave else {
+                continue;
+            };
+            let told = status.told();
+            count += told.starts + u32::from(last < Some(told.from));
+            last = Some(status.incarnation);
+        }
+        assert_eq!(count, starts, "{taken:?}, then {left:?}");
+    });
+}
+
+/// Two takes tell each of three starts once, whichever of their statuses a later one replaced. A taker that counts
+/// the statuses it is given misses a start where two publications meet ahead of a take.
+#[test]
+fn two_takes_beside_a_publisher_tell_each_start_once() {
+    let [first, second, third] = [7, 8, 9].map(|pid| starting_and_final(pid)[0]);
+    told_beside_two_takes(&[], &[Some(first), Some(second), Some(third)], 3);
+    told_beside_two_takes(&[first], &[Some(second), Some(third)], 3);
+    told_beside_two_takes(&[first, second], &[Some(third)], 3);
 }
