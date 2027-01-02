@@ -4951,7 +4951,10 @@ status turns `impaired`, raises no firing of its own. `host-silent`,
 `shard-silent` and `no-standby-past-target` fire where the hold kept them
 quiet, and a firing of one of those three that stands when the service
 starts again stays standing under the next run's hold, since a status
-under the hold ends nothing. A start over a directory that lists a host
+under the hold ends nothing. A stop and a start of the unit that put a
+run back under that hold go only as
+[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
+rules for a zone's start. A start over a directory that lists a host
 in the zone puts the hold back for that run. So the zone's first
 directory lists the zone's hosts, and where the service started ahead of
 them, a stop and a start of the unit behind the first install that lists

@@ -7,15 +7,22 @@ changes.
 `{escalation_owner}` names one person for the starts of a zone's
 reconcilers, in the deployment's record of the zone's reconciler
 units. Nobody else starts or enables a unit of the zone, and that
-person sends one start or one enable at a time. The rule stands once,
-in
-[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service).
+person sends one command at a time. The rule stands once, in
+[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service),
+as one paragraph behind that step's passage on a second reconciler of
+the zone. The passage stands as it was, with its command, and each
+sentence of the paragraph refuses a start or names a limit: take the
+paragraph out, and the passage is whole; put it in, and no start
+passes that did not pass before.
+
 Each other place that starts or enables the unit by a command of its
 own, and does not pass through that step, holds one clause that names
 it, ahead of the first act of its list: the return of step R1 of
-RB-store-degraded, step 3 of RB-census, the road of a first file with
-a wrong value in the runbooks' README, and in the guide the list of
-commands, the enable, a takeover and the upgrade with its way back.
+RB-store-degraded, the start behind a put-back in step 11 of
+RB-activation, step 3 of RB-census, the road of a first file with a
+wrong value in the runbooks' README, and in the guide the list of
+commands, the stop and start under the warm-up hold, the enable, a
+takeover and the upgrade with its way back.
 
 Reason: one reconciler runs in a zone at a time, and nothing that is
 built refuses a second one. The state directory's lock refuses a second
@@ -23,53 +30,37 @@ run on the same directory alone. A read of the other units ahead of a
 start is made by each responder alone, so two responders can both read
 the zone clear and both start.
 
-What the rule states:
+What the paragraph states:
 
-- One person is named, in one place. No run of the program by hand is
-  offered on a deployed zone.
-- While a start or an enable that he sent is not shown to have ended,
-  he sends no other in the zone. It has ended where its command
-  printed its exit status and the unit's `Job` is empty. This asks for
-  no one's run: a boot or a restart of the service manager between
-  the command and the read changes nothing of it.
-- Where the exit status did not come, the command has ended where the
-  unit's `Job` is empty, the host's processes list no `systemctl` and
-  no `sudo` that names the unit, and he writes that he sent it from
-  that host's own shell. A command from another host that gave no
-  reply is not shown to have ended.
+- One person is named, in the record at its own place and not in a
+  copy. No run of the program by hand is offered on a deployed zone.
+- He sends one command at a time: none while his last start or enable
+  is not read to its end, as the start rule of step 3 or the return of
+  step R1 reads it.
 - Another person is named only behind the first one's own written
-  words: each command he sent has ended, and he sends nothing more.
-  Silence, a time that passed and a say-so end nothing.
-- The read of the zone's other units stands ahead of each start and
-  each enable and asks `LoadState`, `ActiveState`, `Job` and
-  `UnitFileState`. It leaves out this unit alone.
-- A peer that does not run is clear only by `UnitFileState=disabled`,
-  by the removal of its link written out and `disabled` read back in
-  the evidence of step R1, and by that step's reads of the other start
-  paths and of the host's processes, made again at the read. A unit
-  under a user's manager is clear by the guide's checks for such a
-  unit. Every other peer is not clear. The step changes no other
-  unit's boot setting and unmasks nothing.
-- A read with no answer starts nothing and enables nothing. A record
-  that is a copy which lacks an entry, or which contradicts another,
-  is a read with no answer.
+  words: each of his commands is read to its end, and he sends no
+  more. A time that passed ends nothing.
+- The read of each other unit also prints `Job` and `UnitFileState`.
+  Nothing is started where a `Job` is not empty or `UnitFileState`
+  reads anything but `disabled`. The step changes no other unit.
+- An enable takes the paragraph and the read as a start does.
 
-This replaces the rule that step 3 held alone: a read of the zone's
-other units by `LoadState` and `ActiveState`, made by each responder
-with nobody named.
+Two earlier forms of this change are gone. The first gave a word for
+each start and ended it on a proof; each proof had to know whose start
+it read, and a boot, a restart of the service manager or a return that
+was cut gave it a wrong answer. The second put sentences of its own in
+the place of the passage's; each time one took the place of a
+sentence, something that the passage asked for went missing.
 
-An earlier form of this change gave a word for each start and ended it
-on a proof. Each proof had to know whose start it read, and a boot, a
-restart of the service manager or a return that was cut gave it a
-wrong answer. The word and its proofs are gone.
-
-Limits. The read is no lock, and a clear peer is no fence against a
-later start of it: step R1's reads cover no cron job, no script, no
-person who runs `systemctl start` and no unit installed behind them.
-Two people who each take themselves for the named one can still start
-twice, and nothing that is built turns the second one down; a claim
-that the program itself holds on its zone would. A run on a host that
-the deployment's record does not name is found by nothing here. The
-word tables `crates/kestrike-tools/tests/readiness_words/tables/`
-hold each sentence and each clause ahead of its act. No case and no
-run started a unit under a service manager.
+Limits. The read is no lock. `disabled` shows no removal that outlives
+a crash and no other way by which the unit can start, and an enabled
+unit also starts at a boot, with no read ahead of it. Two people who
+each take themselves for the named one can still start twice, since
+the program holds no claim on its zone. An old copy of the record does
+not show that it is old. A takeover that stops the host that serves
+and then cannot start, where a third unit cannot be read, stands as it
+stood: no sentence of this change cures it. A run on a host that the
+deployment's record does not name is found by nothing here. The word
+tables `crates/kestrike-tools/tests/readiness_words/tables/` hold the
+paragraph and each clause ahead of its act. No case and no run started
+a unit under a service manager.
