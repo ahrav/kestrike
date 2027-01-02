@@ -384,6 +384,10 @@ mod equated_names_tests;
 #[cfg(test)]
 mod expected_identity_tests;
 #[cfg(test)]
+mod fake_controller;
+#[cfg(test)]
+mod fake_controller_tests;
+#[cfg(test)]
 mod fake_disk;
 #[cfg(test)]
 mod fake_links;

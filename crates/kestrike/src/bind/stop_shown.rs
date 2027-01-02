@@ -11,6 +11,45 @@ use std::fmt;
 
 use super::BootMarkRefusal;
 
+/// A PCI function as the binder reaches it with no driver of its own on the function: by the files of the function's sysfs directory, whoever holds the function. Its one implementer is the scripted controller of the cases.
+#[cfg(test)]
+pub(super) trait Function {
+    /// The words at `offsets` of the function's first memory region, each read once, in the order asked. A 64-bit register is two words, the low one at its offset.
+    ///
+    /// # Errors
+    ///
+    /// Why no word was read, in words.
+    fn words<const N: usize>(&self, offsets: [usize; N]) -> Result<[u32; N], String>;
+
+    /// Writes each `(offset, word)` to the function's first memory region, once, in their order.
+    ///
+    /// # Errors
+    ///
+    /// Why nothing was written, in words.
+    fn write_words(&self, words: &[(usize, u32)]) -> Result<(), String>;
+
+    /// The `N` bytes at `offset` of the function's configuration space.
+    ///
+    /// # Errors
+    ///
+    /// Why the bytes were not read, in words.
+    fn space<const N: usize>(&self, offset: usize) -> Result<[u8; N], String>;
+
+    /// Has the kernel wake the function and keep it awake, by `on` written into its `power/control`.
+    ///
+    /// # Errors
+    ///
+    /// Why nothing was written, in words.
+    fn keep_awake(&self) -> Result<(), String>;
+
+    /// The requests that the function's block device counts in flight, reads and writes.
+    ///
+    /// # Errors
+    ///
+    /// Why the counts were not read, in words.
+    fn in_flight(&self) -> Result<(u64, u64), String>;
+}
+
 /// STOP-UNSHOWN: the cause of a bind or a release that could not show the stop of a function it was to take or to give on.
 #[derive(Debug)]
 pub struct StopUnshown {
