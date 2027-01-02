@@ -122,7 +122,7 @@
     "The run ended by an exit that the unit does not restart (`RestartPreventExitStatus=2 3 4 126`).",
     "126 with the ended run's line `kestrike-reconciler: refused: this host's CPU lacks ...`",
     "This step has no repair for it and issues no start",
-    "Where the unit reads `activating (auto-restart)` behind that exit, report a retry pending for the matched run at that sample. Record the reply and the run's lines. Report the installed unit file as read on disk and effective settings as read from the manager, or say which was not read. The pending job does not show which source scheduled it, the effective delay, or the executable it will run. Outside the watermark rules' holds, stop the unit (`sudo systemctl stop kestrike-reconciler`) ahead of the record, but over a known write of the watermark send no stop.",
+    "Where the unit reads `activating (auto-restart)` behind that exit, report a retry pending for the matched run at that sample. Record the reply and the run's lines. Report the installed unit file as read on disk and effective settings as read from the manager, or say which was not read. The pending job does not show which source scheduled it, the effective delay, or the executable it will run. Outside the watermark rules' holds, take the unit's lock, read its holds afresh by the Action's rule and, only where that read shows none that stands, stop the unit (`sudo systemctl stop kestrike-reconciler`) under that lock ahead of the record, and release the lock behind the stop. Where the lock is not taken or a hold stands, stop nothing and take the Action's branch for that lock or that hold. Over a known write of the watermark send no stop.",
     "The remedy that needs no build is the service on a host whose CPU has the features the line names. The other is an executable built for this host's CPU",
     "The tree holds AArch64 install records for the cores `neoverse-v1` and `neoverse-v2` alone",
     "the kernel or the hypervisor hides the feature, and no build made on this host helps",
@@ -353,7 +353,7 @@
    "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"row": "Revision"}],
-   "equals": "121"
+   "equals": "122"
   },
   {
    "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",

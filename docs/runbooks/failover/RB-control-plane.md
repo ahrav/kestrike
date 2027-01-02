@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 121 |
+| Revision | 122 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published; and except over a known write of the watermark or a sign of one, where [the watermark rules](#watermark-rules) leave the unit as found: that path ends at its escalation with no stop, start, restart or signal by the operator behind that finding, while a run left active can publish on and a restart that was scheduled can come by itself. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -2225,8 +2225,11 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
     `activating (auto-restart)` behind that exit, report a retry pending for the matched run at that sample.
     Record the reply and the run's lines. Report the installed unit file as read on disk and effective
     settings as read from the manager, or say which was not read. The pending job does not show which source
-    scheduled it, the effective delay, or the executable it will run. Outside the watermark rules' holds, stop
-    the unit (`sudo systemctl stop kestrike-reconciler`) ahead of the record, but over a known write of the
+    scheduled it, the effective delay, or the executable it will run. Outside the watermark rules' holds,
+    take the unit's lock, read its holds afresh by the Action's rule and, only where that read shows none
+    that stands, stop the unit (`sudo systemctl stop kestrike-reconciler`) under that lock ahead of the
+    record, and release the lock behind the stop. Where the lock is not taken or a hold stands, stop
+    nothing and take the Action's branch for that lock or that hold. Over a known write of the
     watermark send no stop. The remedy that needs no build is the
     service on a host whose CPU has the features the line names. The other is an executable built for
     this host's CPU, installed in the order that
@@ -2284,8 +2287,11 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
 - **Deviation:** it exits again with the same status, or two runs in a row, as the Action's rule reads a row,
   end by exit 1, by another status
   outside 2 to 4 and 126 or by a signal, whether or not the two match: over a known write of the watermark send
-  no stop, follow the Action's paragraph on it and escalate to `{escalation_owner}`; otherwise stop the unit
-  (`sudo systemctl stop kestrike-reconciler`) and escalate to `{escalation_owner}`. A run that ended by exit 1
+  no stop, follow the Action's paragraph on it and escalate to `{escalation_owner}`; otherwise take the unit's
+  lock, read its holds afresh by the Action's rule and, only where that read shows none that stands, stop the
+  unit (`sudo systemctl stop kestrike-reconciler`) under that lock; release the lock behind the stop and
+  escalate to `{escalation_owner}`. Where the lock is not taken or a hold stands, stop nothing and take the
+  Action's branch for that lock or that hold. A run that ended by exit 1
   on a `store table ...: DescribeTable` line is not stopped here, whatever its `stage` reads and however
   many such runs stand in a row: RB-store-degraded step 1 stops nothing for a failed open, its party holds the line, and a stopped
   unit would not open the table when the cause ends.
