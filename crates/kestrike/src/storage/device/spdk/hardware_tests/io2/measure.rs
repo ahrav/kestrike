@@ -109,7 +109,7 @@ guarded directory, so the admission's lock file is the entry the inputs were com
 that by then leads to another directory, or to none, refuses the run with that other directory as it stood;
 the tenure behind the admission compares the directory at the path the admission's lock resolved with the
 guarded one ahead of its owner lock and takes that lock through a descriptor of it, so a directory put at
-that path behind the bind refuses the tenure and stands as it stood.
+that path between the bind and the tenure's lock refuses the tenure and stands as it stood.
 The judge runs on the first samples file, and behind its exit 0 on the
 capture samples where the pass stood in flight for 95 percent or more of each capture span and released for
 none of either, ran to its end with its cut proven intact, and the capture samples were published. Each judge
@@ -1671,7 +1671,7 @@ pub(super) fn gate(
     admitted(var, host, state, word).map_err(|reason| usage(&reason))
 }
 
-/// The kind's steps for the bind, the tenure, the release and the hand-back of a run behind its admission: the steps of `gated`, the kind's gate, over `resolved`, the state path that the admission's owner lock resolved, in place of the operator's spelling that the gate was built from. The cell's bind checks that path under the admission's lock ahead of the binder's work, the tenure takes its lock by it, and the release reads it against the admitted directory's numbers ([`released_in`]): the path that is checked and the path the binder opens are one, where the operator's spelling can lead to another directory by then. The kind gate ahead of it keeps the operator's spelling; the admission is handed the guard's held form ([`AdmittedDir::admitting`]) and compares the operator's spelling with the guarded directory inside its probe.
+/// The kind's steps for the bind, the tenure, the release and the hand-back of a run behind its admission: the steps of `gated`, the kind's gate, over `resolved`, the state path that the admission's owner lock resolved, in place of the operator's spelling that the gate was built from. The cell's bind checks that path under the admission's lock ahead of the binder's work, the tenure compares the directory at it with the admitted one and takes its lock through a descriptor of that directory (`stand::tenured`), and the release reads it against the admitted directory's numbers ([`released_in`]): the path that is checked and the path the binder opens are one, where the operator's spelling can lead to another directory by then. The kind gate ahead of it keeps the operator's spelling; the admission is handed the guard's held form ([`AdmittedDir::admitting`]) and compares the operator's spelling with the guarded directory inside its probe.
 pub(super) fn steps_behind(gated: &Io2, resolved: &Path) -> Io2 {
     Io2::over(Binder::new(Reads::host(gated).clone(), resolved.to_owned()))
 }
@@ -1820,7 +1820,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         state: lock.0.state_dir().to_owned(),
         ..inputs
     };
-    // Behind the admission the bind, the tenure, the release and the hand-back go through the path the admission's lock resolved, which the inputs now hold, and not through the operator's spelling the gate was built from.
+    // Behind the admission the bind, the release and the hand-back go through the path the admission's lock resolved, which the inputs now hold, and not through the operator's spelling the gate was built from. The tenure reads the directory at that path and takes its lock through a descriptor of it.
     let binder = steps_behind(&binder, &inputs.state);
     let workload_sha256 = sha256_of(&bytes);
     let mut provenance = Provenance {

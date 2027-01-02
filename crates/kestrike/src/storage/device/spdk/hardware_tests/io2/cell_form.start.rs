@@ -29,7 +29,7 @@ pub(super) fn guarded(
     measure::guarded(kept, judge, clock, limit_us)
 }
 
-/// The cell's values of a tenure in the state directory `state`. `admitted` holds the device and inode numbers of the directory the run was admitted in, or `None` where they could not be read, and the start commit's cell has no member for them. `stand::tenured` reads the numbers itself, from the open descriptor of that directory it is lent, and refuses a tenure it reads none for ahead of its bind, and one whose lock holds another directory directly behind it: over this cell that hold is the only one. The numbers handed here pin nothing: the tenure is held to the directory behind the descriptor that `stand::tenured` is lent, which stands open through its comparisons.
+/// The cell's values of a tenure in the state directory `state`. `admitted` holds the device and inode numbers of the directory the run was admitted in, or `None` where they could not be read, and the start commit's cell has no member for them. `stand::tenured` reads the numbers itself, from the open descriptor of that directory it is lent, and refuses a tenure it reads none for and one whose state path names another directory ahead of its bind, and one whose lock holds another directory directly behind it: over this cell those holds are the only ones. The numbers handed here pin nothing: the tenure is held to the directory behind the descriptor that `stand::tenured` is lent, which stands open through its comparisons.
 pub(super) fn tenures<'t>(
     (state, admitted): (&'t Path, Option<(u64, u64)>),
     binding: &'t Recorded,
