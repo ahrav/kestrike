@@ -50,7 +50,7 @@ use std::str::FromStr;
 
 use super::duties::{PeriodRefusal, Periods};
 use crate::bind::{
-    HeldDirectory, Last, Mappings, followed, named_volatile, overflow_uid, private_held,
+    HeldDirectory, Last, Mappings, followed, named_volatile, overflow_uid, private_held, reached,
 };
 use crate::failover::attachments::InstanceId;
 #[cfg(kestrike_lab)]
@@ -141,10 +141,15 @@ pub enum FileError {
 /// give the file's name, or a name
 /// above it, to another file. The loader keeps the directory that rule's walk judged and names the file below
 /// it, as the one entry of that directory under the path's last component: the file it reads stands in the
-/// judged directory, whatever the path above the file names behind the walk. The kernel resolves the path once
-/// as well, with no link followed at its end, as the open of the whole path did
-/// ([`followed`](crate::bind::followed)): the walk passes what the kernel declines, as a path through a link
-/// on a mount with `nosymfollow` or one longer than the kernel takes, and such a path is refused as `Open`.
+/// judged directory, whatever the path above the file names behind the hold. The hold is made where the
+/// kernel resolves the parent's spelling to the directory the walk ended at
+/// ([`reached`](crate::bind::reached)): the walk reads each link's text itself, so it passes a parent that the
+/// kernel declines, as one through a link on a mount with `nosymfollow`, and one that the kernel resolves to
+/// another directory by then, and both are refused as `Open`, as the failed open of the whole path was. The
+/// kernel resolves the whole path once as well, with no link followed at its end
+/// ([`followed`](crate::bind::followed)), and that answer refuses alone: a path the kernel declines, as one
+/// longer than the kernel takes, is refused as `Open`, and the file is named below the held directory, not by
+/// what that lookup reached.
 /// The loader names the file with an
 /// open that opens nothing of it, judges its kind
 /// and the file rules there and reads through that descriptor, so neither a refusal nor a load opens a device
@@ -174,10 +179,11 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
     let user = user()?;
     // The root directory has no parent and is no regular file.
     let above = path.parent().ok_or(FileError::Kind)?;
-    let above = private_held(above, user).map_err(FileError::Above)?;
+    let judged = private_held(above, user).map_err(FileError::Above)?;
+    reached(above, Last::Followed, &judged).map_err(|_| FileError::Open)?;
     followed(path, Last::Unfollowed).map_err(|_| FileError::Open)?;
     // The walk can end at an entry that is no directory, which holds no file.
-    let above = HeldDirectory::duplicate(above.as_fd()).map_err(|_| FileError::Open)?;
+    let above = HeldDirectory::duplicate(judged.as_fd()).map_err(|_| FileError::Open)?;
     let spelled = path.as_os_str().as_bytes();
     let last = path.file_name();
     let Some(name) = last.filter(|name| spelled.ends_with(name.as_bytes())) else {

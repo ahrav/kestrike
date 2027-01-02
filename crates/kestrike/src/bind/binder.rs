@@ -69,7 +69,9 @@ use super::eni::{
     NetState, Sighting, one_station, replay_order, respells_tos,
 };
 use super::group::GroupError;
-use super::held_directory::{HeldDirectory, entry_of, link_target, opened_path, parent_of};
+use super::held_directory::{
+    HeldDirectory, entry_of, link_target, opened_path, parent_of, same_place,
+};
 use super::host::{
     ATTRIBUTE_BYTES, Host, InstanceMark, Kernel, batch, rereads_name_after_number, serial_of,
     volume_id_of,
@@ -840,10 +842,13 @@ impl Trusted {
     /// that descriptor. `level` is the path a refusal names the entry by.
     ///
     /// An entry can stand under `name` by then, as behind a `..` detour that leads the path back to a
-    /// standing level. `made` makes nothing there: the rule's walk judges `level` by its path, as it judges
-    /// the nearest existing ancestor, and `made` returns the directory that walk ended at. An entry that is
-    /// no directory fails as its creation does, and so does one whose walk cannot be completed, as a link
-    /// with no target.
+    /// standing level. Whatever the creation answers there, `made` has the kernel resolve `level`
+    /// ([`followed`]), as a creation by the path asks what stands. Where the kernel reaches a directory, the
+    /// rule's walk judges `level` by its path, as it judges the nearest existing ancestor, and `made` returns
+    /// the directory that walk ended at, which the kernel's pin holds to be the same place ([`met`]). A walk
+    /// that fails there returns its own refusal, with the error of a step that failed. Where the kernel
+    /// reaches no directory, the creation's error stands: for an entry of another kind, for a link with no
+    /// target, and for a link that the kernel follows for nobody, whose target the walk would reach.
     fn made(self, above: &File, name: &OsStr, level: &Path) -> io::Result<File> {
         let unmade = |error| {
             let fault = StateDirFault::Create(error);
@@ -851,24 +856,20 @@ impl Trusted {
         };
         let unread = |error| level_refused(Untrusted::unexamined(level, PathFault::Unread, error));
         let parent = HeldDirectory::duplicate(above.as_fd()).map_err(unmade)?;
-        match parent.make_directory(name, 0o700) {
-            Ok(()) => Mappings::sync_in(&parent).map_err(|error| {
-                let _ = parent.remove_directory(name);
-                unmade(error)
-            })?,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                return match self.judged(level) {
-                    Ok((_, stands)) if stands.metadata().is_ok_and(|entry| entry.is_dir()) => {
-                        Ok(stands)
-                    }
-                    // A refusal by rule names its entry. A walk that a failed step ended reached no
-                    // directory.
-                    Err(refused) if refused.cause.is_none() => Err(level_refused(refused)),
-                    _ => Err(unmade(error)),
-                };
-            }
-            Err(error) => return Err(unmade(error)),
+        if let Err(error) = parent.make_directory(name, 0o700) {
+            let standing = followed(level, Last::Followed).ok();
+            let directory = |pin: &File| pin.metadata().is_ok_and(|entry| entry.is_dir());
+            let Some(pin) = standing.filter(directory) else {
+                return Err(unmade(error));
+            };
+            let (_, stands) = self.judged(level).map_err(level_refused)?;
+            met(&pin, &stands).map_err(unread)?;
+            return Ok(stands);
         }
+        Mappings::sync_in(&parent).map_err(|error| {
+            let _ = parent.remove_directory(name);
+            unmade(error)
+        })?;
         let pin = libc::O_PATH | libc::O_NOFOLLOW | libc::O_DIRECTORY;
         let held = examined(entry_of(above, name, pin)).map_err(unread)?;
         let opened = Opened::Named(level.as_os_str());
@@ -881,6 +882,18 @@ impl Trusted {
             link: None,
         };
         self.private(level, Ok(&entry)).map_err(level_refused)?;
+        Ok(held)
+    }
+
+    /// The directory a caller takes for `path`, to make an entry in it: the entry the rule's walk of `path`
+    /// ended at, which the kernel resolves the same spelling to ([`reached`]). The walk alone passes what
+    /// the kernel does not reach by that spelling: the target of a link that the kernel follows for nobody,
+    /// and, for a relative path, a directory under the text of the working directory that is not the
+    /// kernel's working directory.
+    fn taken(self, path: &Path) -> io::Result<File> {
+        let (_, held) = self.judged(path).map_err(level_refused)?;
+        let unread = |error| level_refused(Untrusted::unexamined(path, PathFault::Unread, error));
+        reached(path, Last::Followed, &held).map_err(unread)?;
         Ok(held)
     }
 }
@@ -1227,14 +1240,15 @@ pub(crate) enum Last {
     Unfollowed,
 }
 
-/// `followed` has the kernel resolve `spelled` once, as it stands, and returns what the kernel reached. The
-/// walk reads each link's text itself and opens each name alone, so it passes a spelling that the kernel
-/// declines: one through a link on a mount with `nosymfollow`, one longer than the kernel takes, one with a
-/// `.` behind a directory the caller may not search. A caller that acts below the directory the walk judged
-/// asks here as well and refuses such a spelling with the lookup's error, as it did when it opened or made
-/// by the spelling. The lookup opens nothing: what the caller reads or makes comes from the judged
-/// descriptor.
-pub(crate) fn followed(spelled: &Path, last: Last) -> io::Result<fs::Metadata> {
+/// `followed` has the kernel resolve `spelled` once, as it stands, and returns a pin of the entry the kernel
+/// reached: an `O_PATH` descriptor, which opens nothing of the entry. The walk reads each link's text itself
+/// and opens each name alone, so it passes a spelling that the kernel declines: one through a link on a
+/// mount with `nosymfollow`, one longer than the kernel takes, one with a `.` behind a directory the caller
+/// may not search. For such a spelling `followed` returns the lookup's error.
+///
+/// A lookup that succeeds says that the kernel resolves the spelling to some entry, and nothing of the entry
+/// a walk ended at: a caller that goes on with a walk's descriptor holds the pin against it ([`reached`]).
+pub(crate) fn followed(spelled: &Path, last: Last) -> io::Result<File> {
     #[cfg(test)]
     if let Some(errno) = UNFOLLOWED.take() {
         return Err(io::Error::from_raw_os_error(errno));
@@ -1246,13 +1260,48 @@ pub(crate) fn followed(spelled: &Path, last: Last) -> io::Result<fs::Metadata> {
     }) {
         return Err(io::Error::from_raw_os_error(errno));
     }
-    let reached = match last {
-        Last::Followed => fs::metadata(spelled),
-        Last::Unfollowed => fs::symlink_metadata(spelled),
-    }?;
+    match last {
+        // `O_DIRECTORY` makes the kernel trigger an automount at the end of the spelling, as the walk's open
+        // of each entry does. An end that is no directory answers `ENOTDIR` there and is pinned as it is.
+        Last::Followed => match opened_path(spelled, libc::O_PATH | libc::O_DIRECTORY, 0) {
+            Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => {
+                opened_path(spelled, libc::O_PATH, 0)
+            }
+            pinned => pinned,
+        },
+        Last::Unfollowed => opened_path(spelled, libc::O_PATH | libc::O_NOFOLLOW, 0),
+    }
+}
+
+/// Holds the kernel's `pin` of a spelling ([`followed`]) against `held`, the entry a walk ended at: the two
+/// are one place, of one mount, device and inode ([`Place`](super::held_directory::Place)).
+///
+/// # Errors
+///
+/// `ESTALE` where they are two places, the errno the walk answers for a `..` that reaches another directory
+/// than the one it descended through, and the error of a place's read.
+fn met(pin: &File, held: &File) -> io::Result<()> {
+    match same_place(pin, held)? {
+        true => Ok(()),
+        false => Err(io::Error::from_raw_os_error(libc::ESTALE)),
+    }
+}
+
+/// `reached` has the kernel resolve `spelled` once ([`followed`]) and holds its answer against `held`, the
+/// entry a walk of the same spelling ended at ([`met`]). A caller that acts below `held` asks here ahead of
+/// the act: the directory it acts in is then the one the kernel resolves the spelling to at that moment,
+/// and not only one that the walk's own reading of each link reached. `reached` returns the kernel's pin.
+///
+/// # Errors
+///
+/// The lookup's error for a spelling the kernel declines, and the errors of [`met`], `ESTALE` where the
+/// kernel resolves the spelling to another place than `held`.
+pub(crate) fn reached(spelled: &Path, last: Last, held: &File) -> io::Result<File> {
+    let pin = followed(spelled, last)?;
+    met(&pin, held)?;
     #[cfg(test)]
     super::replay_control::act_ahead_of("held");
-    Ok(reached)
+    Ok(pin)
 }
 
 /// `path` is `/` for the root and the resolved parent's path joined with the name for each child. The walk
@@ -1467,18 +1516,20 @@ pub(super) fn pinned(path: &Path) -> io::Result<(PathBuf, File)> {
 /// Creates `state_dir` where it is missing and checks that only root or
 /// `owner` can write `state_dir` or any of its ancestors: the nearest existing ancestor passes
 /// [`private_state_dir`] before anything is created beneath it, and the call keeps the descriptor that
-/// walk ended at. The kernel resolves that ancestor's spelling once as well ([`followed`]), since the
-/// directories were once made by their paths: a spelling that the kernel declines, as one through a link on
-/// a mount with `nosymfollow`, is refused with the lookup's error and nothing is made. Each missing
+/// walk ended at. The kernel resolves that ancestor's spelling once as well, to the directory the walk ended
+/// at ([`reached`]): the walk reads each link's text itself, so a spelling that the kernel declines, as one
+/// through a link on a mount with `nosymfollow`, is refused with the lookup's error, one that the kernel
+/// resolves to another directory is refused as well, and nothing is made. Each missing
 /// directory is created with mode `0o700`, top level first, as an entry of the
 /// directory above it that the call holds and judged, whatever that directory's path names by then. The
 /// made level is then opened below that held directory with no link followed and judged on that
-/// descriptor before the next level is made in it. At its close the whole path passes
-/// [`private_state_dir`], the kernel resolves it, and it ends at a directory for both ([`stands`]). A `name/../` detour can lead the path
+/// descriptor before the next level is made in it. A `name/../` detour can lead the path
 /// above a missing level out of the nearest existing ancestor and back to a level that stands, so a
-/// level that ends in `..`, and one that stands once the levels above it do, is walked and judged by its
-/// path, and the next level is made in the directory that walk ended at. A level spelled with a `.` behind
-/// its name is walked by its path as well and made by nobody ([`made_name`]).
+/// level that ends in `..`, and one that stands where its creation is asked, is walked and judged by its
+/// path and held against the kernel's resolution of that path, as the nearest existing ancestor is, and
+/// the next level is made in that directory. A level spelled with a `.` behind
+/// its name is taken by its path as well and made by nobody ([`made_name`]). At its close the whole path
+/// passes [`private_state_dir`], the kernel resolves it, and it ends at a directory for both ([`stands`]).
 ///
 /// # Errors
 ///
@@ -1499,7 +1550,6 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
             StateDirFault::Create(error),
         ))
     };
-    let judged = |path: &Path| trusted.judged(path).map_err(shared);
     let levels: Vec<&Path> = state_dir
         .ancestors()
         .map(|ancestor| {
@@ -1525,16 +1575,13 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
         }
     }
     let existing = levels.get(missing).copied().unwrap_or(Path::new("/"));
-    let (_, mut above) = judged(existing)?;
-    // Ahead of anything made: the walk passes a link that the kernel follows for nobody.
-    followed(existing, Last::Followed)
-        .map_err(|error| shared(Untrusted::unexamined(existing, PathFault::Unread, error)))?;
+    let mut above = trusted.taken(existing)?;
     for depth in (0..missing).rev() {
         let level = levels[depth];
         above = match made_name(level) {
             Some(name) => trusted.made(&above, name, level)?,
             // A level that ends in `.` or `..` stands once the level ahead of it does.
-            None => judged(level)?.1,
+            None => trusted.taken(level)?,
         };
     }
     // An entry that is no directory fails as its creation does: one that stood under the name, and one that
@@ -1561,8 +1608,13 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
 fn stands(trusted: Trusted, state_dir: &Path) -> io::Result<bool> {
     let (_, end) = trusted.judged(state_dir).map_err(level_refused)?;
     let unread = |error| level_refused(Untrusted::unexamined(state_dir, PathFault::Unread, error));
-    let spelled = followed(state_dir, Last::Followed).map_err(unread)?;
-    Ok(spelled.is_dir() && end.metadata().map_err(unread)?.is_dir())
+    let pin = followed(state_dir, Last::Followed).map_err(unread)?;
+    for entry in [&pin, &end] {
+        if !entry.metadata().map_err(unread)?.is_dir() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Admits `state_dir` where a directory stands there, and makes nothing. The call reads the kind of the
@@ -1579,9 +1631,11 @@ pub fn admit_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
 }
 
 /// Makes the last component of `state_dir` where it is missing, and no level above it: the parent passes
-/// [`private_state_dir`], and the call makes the component as an entry of the directory that walk ended at
-/// and holds ([`Trusted::made`]), whatever the parent's path names by then. The call closes as
-/// [`prepare_state_dir`] does ([`stands`]).
+/// [`private_state_dir`], the kernel resolves the parent's spelling to the directory that walk ended at
+/// ([`Trusted::taken`]), and the call makes the component as an entry of that directory, which it holds
+/// ([`Trusted::made`]), whatever the parent's path names by then. A relative `state_dir` is therefore made
+/// below the kernel's working directory or refused. The call closes as [`prepare_state_dir`] does
+/// ([`stands`]).
 pub fn make_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     let trusted = Trusted::read(owner)?;
     let above = match state_dir.parent() {
@@ -1589,7 +1643,7 @@ pub fn make_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
         Some(above) => above,
         None => state_dir,
     };
-    let (_, above) = trusted.judged(above).map_err(level_refused)?;
+    let above = trusted.taken(above)?;
     if let Err(error) = examined(fs::symlink_metadata(state_dir))
         && error.kind() != io::ErrorKind::NotFound
     {

@@ -920,7 +920,7 @@ pub(crate) fn alias(one: &File, other: &File) -> io::Result<Alias> {
     }
 }
 
-fn same_place(one: &File, other: &File) -> io::Result<bool> {
+pub(super) fn same_place(one: &File, other: &File) -> io::Result<bool> {
     Ok(alias(one, other)? == Alias::Same)
 }
 

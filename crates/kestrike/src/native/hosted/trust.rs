@@ -15,7 +15,7 @@ use crate::bind::local_fs::{Magic, local};
 pub(super) use crate::bind::owned;
 use crate::bind::{
     HeldDirectory, Last, Mappings, MappingsError, OtherDirectory, OwnerLock, OwnerPlace, PathFault,
-    Trusted, Unruled, drive_above, followed,
+    Trusted, Unruled, drive_above, reached,
 };
 
 /// The mappings alone show the same devices for a client's interface and for one owner's below a shared drive,
@@ -71,13 +71,14 @@ thread_local! {
 /// The walk requires that only owners admitted by `trusted` own or can write `directory` or any of its ancestors.
 /// The walk rejects proc file system entries because paths such as `/proc/self/cwd` can resolve to different directories for different processes.
 /// It reads each entry's file system type from the descriptor it opened for that entry.
-/// The kernel resolves `directory` as spelled as well ([`followed`]): the walk reads each link's text itself,
-/// so a link the kernel declines to follow, as on a `nosymfollow` mount, leaves `held` with the lookup's error.
+/// The kernel resolves `directory` as spelled as well, to the directory the walk ended at ([`reached`]): the walk
+/// reads each link's text itself, so a link the kernel declines to follow, as on a `nosymfollow` mount, leaves
+/// `held` with the lookup's error, and a spelling the kernel resolves to another directory leaves it with `ESTALE`.
 pub(super) fn private(directory: &Path, trusted: Trusted) -> Result<Admitted, String> {
     let admitted = trusted.judged(directory);
     let admitted = admitted.map(|(path, judged)| Admitted {
         path,
-        held: followed(directory, Last::Followed)
+        held: reached(directory, Last::Followed, &judged)
             .and_then(|_| HeldDirectory::duplicate(judged.as_fd())),
     });
     #[cfg(test)]

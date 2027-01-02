@@ -614,7 +614,7 @@ pub use binder::{
     Unruled, Unshown, VfioPosture, admit_state_dir, escaped_path, make_state_dir, mappings_path,
     prepare_state_dir, private_state_dir, shell_word,
 };
-pub(crate) use binder::{Last, Trusted, VFIO, followed, owned, private_held};
+pub(crate) use binder::{Last, Trusted, VFIO, followed, owned, private_held, reached};
 #[cfg(test)]
 pub(crate) use binder::{OPENED, STAND_IN_TYPE, UNFOLLOWED};
 pub use block_device::Part;

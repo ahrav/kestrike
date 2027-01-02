@@ -9636,9 +9636,10 @@ fn admit_state_dir_admits_a_directory_that_stands_and_makes_none() {
     );
 }
 
-/// `make_state_dir` makes its one level as an entry of the directory its walk judged and holds. An act at the
-/// end of the walk of the parent renames the parent away and gives its name to another private directory: a
-/// maker that went by the path behind the walk would make the level in the planted directory and answer
+/// `make_state_dir` makes its one level as an entry of the directory its walk judged and holds. An act behind
+/// the hold of the parent, where the kernel's answer for its spelling and the walk's end are held to be one
+/// directory, renames the parent away and gives its name to another private directory: a
+/// maker that went by the path behind the hold would make the level in the planted directory and answer
 /// success. The path leads into the planted directory by then, where no state directory stands, so the call
 /// is refused.
 #[test]
@@ -9650,7 +9651,7 @@ fn make_state_dir_makes_its_level_below_the_directory_it_judged() {
     for directory in [&judged, &planted] {
         fs::DirBuilder::new().mode(0o700).create(directory).unwrap();
     }
-    let swapped = super::replay_control::ahead_of("walkEnd", {
+    let swapped = super::replay_control::ahead_of("held", {
         let (judged, aside) = (judged.clone(), aside.clone());
         move || {
             fs::rename(&judged, &aside).unwrap();
