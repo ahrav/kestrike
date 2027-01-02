@@ -1749,3 +1749,71 @@ fn a_custody_notice_in_the_output_of_a_case_that_closes_clean_leaves_the_host_he
     let root = place.scratch.0.to_str().expect("the scratch path is UTF-8");
     crate::hardware_run::sweep::tests::fenced_at(root, Some(why));
 }
+
+/// An older boot's file at the name of a start's fence does not refuse the start. The file
+/// is the fence of a case of another boot under this process's number, which a reading of
+/// the custody directory judges to hold nothing. The start takes it away, as an admission
+/// removes it, and makes its own fence at the name: while the case runs, the file there
+/// records the running boot and this case. Behind the case's own exit 0 the ending step
+/// lifts the fence, and the lane holds no row.
+///
+/// The case rejects a start that refuses every file at its fence's name: a role whose
+/// process number a role of an earlier boot had would never start on the host again.
+#[test]
+fn an_older_boot_s_file_at_the_fence_s_name_goes_and_the_start_makes_its_own() {
+    let place = Place::new("kill-fence-older-boot");
+    let own = std::process::id();
+    let another = "ffffffff-0000-4000-8000-00000000beef";
+    let older = format!(
+        "{{\"boot\": \"{another}\", \"case\": \"the::earlier\", \"custody\": \"unknown: \
+         the::earlier was starting when its supervisor ended\", \"episode\": \"e0\", \"pgid\": \
+         null, \"profile\": \"host-pair\", \"role\": \"owner\", \"supervisor\": {own}}}\n"
+    );
+    fs::create_dir_all(&place.custody).expect("the custody directory is made");
+    let at_the_name = place.custody.join(fence());
+    fs::write(&at_the_name, &older).expect("the older boot's file is laid");
+    let interrupt = Interrupt::new();
+    let cue = Cue::new(place.scratch.0.join("cue"));
+    let mut lane = live(&place, &interrupt);
+    let script = r#"read line < "$CUE"; exit 0"#;
+    let (argv, given) = (shell(script), environ(&cue));
+    let start = Start {
+        argv: &argv,
+        environ: &given,
+        cwd: Some(&place.scratch.0),
+        stdout: place.stdout(),
+        stderr: place.stderr(),
+    };
+    let (case, mut entry) = (the_case("20"), entry());
+    let supervised = thread::scope(|scope| {
+        scope.spawn(|| {
+            let made = || {
+                fs::read_to_string(&at_the_name).is_ok_and(|record| {
+                    record.contains(BOOT) && record.contains("\"case\": \"the::case\"")
+                })
+            };
+            until("the start makes its own fence at the name", made);
+            cue.give();
+        });
+        lane.supervise(&case, &mut entry, &start)
+    });
+    let mut supervised = supervised.unwrap_or_else(|error| panic!("the case starts: {error}"));
+    let _group = Group::new(supervised.pid());
+    let clean = Ended::Exited {
+        status: 0,
+        descendants: false,
+    };
+    assert!(
+        matches!(supervised.ended(), Ok(ended) if *ended == clean),
+        "{:?}",
+        supervised.ended()
+    );
+    let ended = lane.end(&mut supervised, &mut entry);
+    assert!(ended.is_ok(), "{ended:?}");
+    assert!(lane.held().is_empty(), "{:?}", lane.held());
+    assert!(
+        !place.markers().contains(&fence()),
+        "the ending step lifts the fence: {:?}",
+        place.markers()
+    );
+}
