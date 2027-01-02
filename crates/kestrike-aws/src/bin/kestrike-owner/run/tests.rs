@@ -80,8 +80,8 @@ use super::lines::{
 };
 use super::relayed::relayed;
 use super::start::{
-    Built, NO_INBOX, Seated, Start, Words, cleaned, closed, finished, first_records, guarded,
-    held_under, left, mapped, on, over, permits_format, settled,
+    Built, INBOX, NO_INBOX, Seated, Start, Words, cleaned, closed, finished, first_records,
+    guarded, held_under, left, mapped, on, over, permits_format, settled,
 };
 use super::tenure::{Cycle, Outcome, Paging, Parking, Turns, lane_behind, park, reading};
 use crate::lab_tests::{
@@ -405,7 +405,8 @@ fn ran_under(
             rings: &|| Ok(()),
             gate: &|_| Ok(()),
         };
-        let status = start.run_under(&words(line), inbox);
+        INBOX.set(Some(inbox.map(ToOwned::to_owned)));
+        let status = start.run(&words(line));
         let behind = CpuSet::current().expect("the thread's affinity mask");
         let direct = unpaged(direct);
         Ran {

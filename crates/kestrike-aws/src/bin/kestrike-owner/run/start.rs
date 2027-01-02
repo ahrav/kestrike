@@ -78,7 +78,7 @@
 //!   own (`lines::written`).
 
 use std::cell::{Cell, OnceCell};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fmt::{self, Display};
 use std::io::{self, Write};
 use std::os::fd::RawFd;
@@ -214,6 +214,24 @@ pub(crate) type Built = dyn Fn(&Host) -> Result<BuiltHere, BuiltElsewhere>;
 /// What a run says, once, where its supervisor named a status pipe and no inbox pipe.
 pub(crate) const NO_INBOX: &str = "this run was started by a supervisor that hands on no nominations: it named \
                                    a status descriptor and no inbox descriptor, and the run reads no inbox pipe";
+
+#[cfg(test)]
+thread_local! {
+    /// The word a case gives the next run of the calling thread in the place of what the process's
+    /// environment holds for the inbox descriptor: `Some(None)` for an environment with no such word.
+    pub(crate) static INBOX: std::cell::Cell<Option<Option<OsString>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The word the process's environment holds under `frames::INBOX_NAME`: the number under which the run's
+/// supervisor left the read end of its inbox pipe open.
+fn inbox_word() -> Option<OsString> {
+    #[cfg(test)]
+    if let Some(given) = INBOX.take() {
+        return given;
+    }
+    std::env::var_os(frames::INBOX_NAME)
+}
 
 pub(crate) type Entered<'a> =
     dyn Fn(&Config, &Path, (u64, u64, usize), (CpuSet, u32)) -> Result<Seated, String> + 'a;
@@ -829,22 +847,18 @@ impl Start<'_> {
     }
 
     /// Runs the command line `words` to the run's status (REFUSE-BEFORE-ACCESS, DRAINED), with the inbox
-    /// descriptor the process's environment names under `frames::INBOX_NAME`, where it names one.
-    pub(crate) fn run(self, words: &[OsString]) -> u8 {
-        let inbox = std::env::var_os(frames::INBOX_NAME);
-        self.run_under(words, inbox.as_deref())
-    }
-
-    /// [`run`](Self::run) for a process whose environment holds `inbox` under `frames::INBOX_NAME`.
-    pub(crate) fn run_under(mut self, words: &[OsString], inbox: Option<&OsStr>) -> u8 {
+    /// descriptor the process's environment names under `frames::INBOX_NAME`, where it names one
+    /// ([`inbox_word`]).
+    pub(crate) fn run(mut self, words: &[OsString]) -> u8 {
         let Some((words, status)) = Words::relayed(words) else {
             let _ = writeln!(self.err, "kestrike-owner: {}", usage());
             return End::Refused.status();
         };
+        let inbox = inbox_word();
         // The two descriptors are the supervisor's words, as the command line is: a number that names no
         // write end of a status pipe, one that names no read end of an inbox pipe and an inbox pipe with no
         // status pipe each refuse the run.
-        let status = match Ends::taken(status, inbox) {
+        let status = match Ends::taken(status, inbox.as_deref()) {
             Ok(status) => status,
             Err(refused) => return self.ended(End::Refused, refused),
         };
