@@ -2167,6 +2167,40 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
     );
 }
 
+/// The README's release build of the owner program carries its own refusal of the lab cfg: three settings of
+/// Cargo's command line that give the compiler the lab guard's marker as the empty string, by `force` ahead of
+/// the environment and, as a setting of the command line, ahead of every configuration file, and by
+/// `relative=false` as the string itself where a configuration file asks for a path. The guard fails a build
+/// under the cfg whose marker is empty, which the lane's step `lab-refused-empty` shows on the owner's package.
+/// The case holds the command to its whole line, so one that loses a setting or gives `value` a word fails it.
+/// No other line of the README that starts Cargo names the owner's package, names the whole workspace or names
+/// no package, so no second command builds the owner program beside the held one. The guard reads the variable
+/// that the three settings name. The case reads text alone: the decision
+/// `docs/decisions/2027-01-02-1140-release-owner-build-refuses-the-lab-cfg.md` states the runs that show what
+/// Cargo does with the settings.
+#[test]
+fn the_readme_s_release_build_of_the_owner_program_empties_the_lab_guard_s_marker() {
+    let readme = read("README.md");
+    let owner = concat!(
+        "cargo build --locked --release -p kestrike-aws --bins",
+        " --config 'env.KESTRIKE_LAB_SETTER.value=\"\"'",
+        " --config env.KESTRIKE_LAB_SETTER.force=true",
+        " --config env.KESTRIKE_LAB_SETTER.relative=false",
+        "  # target/release/kestrike-owner",
+    );
+    let builds: Vec<&str> = readme
+        .lines()
+        .filter(|line| line.contains("cargo "))
+        .filter(|line| {
+            line.contains("kestrike-aws") || line.contains("--workspace") || !line.contains(" -p ")
+        })
+        .collect();
+    assert_eq!(builds, [owner]);
+    let gate = read("crates/kestrike/src/host/gate.rs");
+    let reads = "    !::core::env!(\n        \"KESTRIKE_LAB_SETTER\",\n";
+    assert_eq!(gate.matches(reads).count(), 1, "{reads}");
+}
+
 #[cfg(target_os = "linux")]
 fn assert_usage(argument: &str, expected: &str) {
     let lane = crate::rust_lane::Lane::new();

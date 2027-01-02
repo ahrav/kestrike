@@ -85,22 +85,38 @@ install already under `PREFIX`.
 ```sh
 cargo build --locked --release -p kestrike-c           # target/release/libkestrike_c.so
 cargo build --locked --release -p kestrike --bins      # target/release/kestrike-bind, kestrike-client, kestrike-end-to-end, kestrike-inspect, kestrike-record, kestrike-soak
-cargo build --locked --release -p kestrike-aws --bins  # target/release/kestrike-owner
+cargo build --locked --release -p kestrike-aws --bins --config 'env.KESTRIKE_LAB_SETTER.value=""' --config env.KESTRIKE_LAB_SETTER.force=true --config env.KESTRIKE_LAB_SETTER.relative=false  # target/release/kestrike-owner
 ```
 
 Make a release build in an environment that carries neither the lab cfg
 `kestrike_lab` nor the marker `KESTRIKE_LAB_SETTER`: an exported flags
 variable, a compiler wrapper or a host's configuration can hand the compiler
-the cfg. The third command, which builds `kestrike-owner`, holds no refusal
-of the cfg. A build that inherits the cfg alone ends at the lab guard,
-LAB-GUARD in `crates/kestrike/src/host/gate.rs`. The guard authenticates no
-setter: a build whose environment carries the cfg and a marker that is not
-empty compiles the lab owner, under the same name. So check the file that
-the build wrote: run it with no argument. That file is
+the cfg. The third command, which builds `kestrike-owner`, refuses the cfg
+by itself. Its three `--config` settings give the compiler an empty marker,
+ahead of the environment and of every configuration file, and the lab guard,
+LAB-GUARD in `crates/kestrike/src/host/gate.rs`, fails a build under the cfg
+whose marker is absent or empty. So the command ends in an error and writes
+no `kestrike-owner` where a flags variable, Cargo's configuration or a
+compiler wrapper hands the compiler the cfg, whatever marker the environment
+or a configuration file holds. Where Cargo ends the command ahead of the
+compiler with a line that opens `error: failed to merge key` and names a
+configuration file, that file holds the marker under `[env]` as a plain
+string, with the cfg or without it: take the marker's line out of the file.
+Typed without its three settings, the command holds no refusal
+of the cfg. A build that inherits the cfg alone ends at the lab guard. The
+guard authenticates no setter: a build whose compiler gets the cfg and a
+marker that is not empty compiles the lab owner, under the same name. The
+command without its settings is such a build where the environment carries
+both. The whole command is one behind a compiler wrapper that gives the
+compiler the marker itself, and under flags that set the marker through the
+compiler's unstable option `--env-set`. The check by hand is the second
+check, behind the command's own. So check the file that the build wrote:
+run it with no argument. That file is
 `target/release/kestrike-owner` where neither the environment nor Cargo's
 configuration names a build target or another target directory, as
 `CARGO_BUILD_TARGET` and `CARGO_TARGET_DIR` do; where one is named, Cargo
 writes the file elsewhere, and a file at that path can be an older build's.
+A refused build writes no file and leaves an older one where it lay.
 A default build writes one line on the error stream and exits 2:
 
 ```text
