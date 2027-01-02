@@ -1,4 +1,4 @@
-//! The session policy of the request driver: its decision against its table, the two link cases of its bounds, the histories in which the driver serves again after an owner is relaunched in place, the history in which invalidates alone behind such a relaunch open no session, and the cases in which datagrams the driver's client drops keep arriving: behind such a relaunch, where the driver still opens again, under a healthy owner, whose own datagram alone clears a silence deadline, and at an idle driver, which opens nothing; beside them the case of a put that ended unknown behind a datagram the client accepted, which shows no silence. Four further cases pin which request shows silence, which admission counts and when the silence opens: a put that ended not started shows none, a put the caller cancelled behind its first frame shows it as any put that ended unknown, of two gets that end in one turn the earlier admission sets the deadline, and a get that its ladder ends under a floor above the ladder opens one floor past its admission, behind its ending. Further cases pin what a handshake brings whose replies reach the client later than one bootstrap resend interval: inside the interval and at its end the opening brings the session; later than it the session opens behind the spent HELLO train, through the CHALLENGE to the train's last HELLO and a READY to a CONFIRM of the handshake it resumes, also beside a session that served, where one get whose wait ends ahead of its reply starts the opening; a READY read behind the draw that dropped its handshake opens no session, while the owner ends the one the client holds; and where a resend train ends in a CONFIRM, the READY to a CONFIRM of that train opens the session where the client reads it ahead of the next opening's HELLO, and is refused behind that HELLO. Two cases pin the limit of a turn's one receive: the owner's datagram inside the batch of the deadline's turn clears the deadline behind dropped datagrams, and behind a full batch of them the read-through of the driver's turn waits a turn for it. Six further cases hold that read-through: its bound at a ring of zero and over a ring a case sets, each with one backlog just inside the bound and one just outside it, behind which the driver opens; a turn whose receive draws nothing, which ends it inside its bound; a batch the transport refuses inside its receive and a batch filed for another endpoint, each of which keeps the judgment back as a batch of dropped datagrams does; and the reader of the policy's record that it asks, against the decision's table. Three cases run a get that the owner parked behind a fill: a slow fill completes the get and opens nothing, which its control fails under an owner that answers no parked get; an owner that stops answering a get it answered while parked is not shown as silent by that get, while a get admitted behind the stop opens the session; and a wait that ends behind an accepted PARKED answer arms nothing, while a get left unanswered behind it opens at the floor. Two cases pin the time from the owner's last datagram to the opening while two gets stand in flight: one fetch ladder where the client has a request slot free for the get that then ends in silence, and two where those two gets hold every request slot. The cases of a get the caller cancels pin the silence floor as the age from which the cancel shows silence: a cancel at the floor or past it, with the get's first frame taken in an earlier turn and no datagram accepted since its admission, opens as the get's own wait at that instant does, and a sooner cancel opens no session.
+//! The session policy of the request driver: its decision against its table, the two link cases of its bounds, the histories in which the driver serves again after an owner is relaunched in place, the history in which invalidates alone behind such a relaunch open no session, and the cases in which datagrams the driver's client drops keep arriving: behind such a relaunch, where the driver still opens again, under a healthy owner, whose own datagram alone clears a silence deadline, and at an idle driver, which opens nothing; beside them the case of a put that ended unknown behind a datagram the client accepted, which shows no silence. Four further cases pin which request shows silence, which admission counts and when the silence opens: a put that ended not started shows none, a put the caller cancelled behind its first frame shows it as any put that ended unknown, of two gets that end in one turn the earlier admission sets the deadline, and a get that its ladder ends under a floor above the ladder opens one floor past its admission, behind its ending. Further cases pin what a handshake brings whose replies reach the client later than one bootstrap resend interval: inside the interval and at its end the opening brings the session; later than it the session opens behind the spent HELLO train, through the CHALLENGE to the train's last HELLO and a READY to a CONFIRM of the handshake it resumes, also beside a session that served, where one get whose wait ends ahead of its reply starts the opening; a READY read behind the draw that dropped its handshake opens no session, while the owner ends the one the client holds; and where a resend train ends in a CONFIRM, the READY to a CONFIRM of that train opens the session where the client reads it ahead of the next opening's HELLO, and is refused behind that HELLO. Two cases pin what the call at a due silence deadline reads: the owner's datagram inside the batch of that call's first receive clears the deadline behind dropped datagrams, and behind a full batch of them the further turns of that call read it. Further cases hold those further turns: its bound at a ring of zero and over a ring a case sets, each with one backlog just inside the bound and one just outside it, behind which the deadline's own call opens; an owner that is gone behind a stranger's frames, where that call makes the receives of its bound, opens, and sends its HELLO a call later; a receive that draws nothing, which ends the reading inside its bound; a batch the transport refuses inside its receive and a batch filed for another endpoint, each of which is read on from as a batch of dropped datagrams is; the receive calls of one history, one a call but for the call at the due deadline; and a call whose two turns each fail their receive, which counts two failed polls. Three cases run a get that the owner parked behind a fill: a slow fill completes the get and opens nothing, which its control fails under an owner that answers no parked get; an owner that stops answering a get it answered while parked is not shown as silent by that get, while a get admitted behind the stop opens the session; and a wait that ends behind an accepted PARKED answer arms nothing, while a get left unanswered behind it opens at the floor. Two cases pin the time from the owner's last datagram to the opening while two gets stand in flight: one fetch ladder where the client has a request slot free for the get that then ends in silence, and two where those two gets hold every request slot. The cases of a get the caller cancels pin the silence floor as the age from which the cancel shows silence: a cancel at the floor or past it, with the get's first frame taken in an earlier turn and no datagram accepted since its admission, opens as the get's own wait at that instant does, and a sooner cancel opens no session.
 //!
 //! No case here opens a session of the driver's: the driver's policy makes every opening, the first at its first turn. An owner is relaunched in place by [`Scene::kill`] and [`Scene::launch`]: the standing owner stops, and a new one starts at the same address from a boot nonce of its own, over a storage of its own, holding no session. The cases of a parked get hold a fill open at the owner through the scene's uploader, a second client of the owner on a link of its own, whose one session the fixture opens.
 
@@ -609,20 +609,27 @@ fn crowd<'m, D: Datagrams<'m>>(scene: &Scene<'_, 'm, D>, ahead: usize, back: boo
     standing
 }
 
-/// A put of 200,000 bytes whose owner stalls while its frames are in flight, and under it a get whose wait ends inside the stall, three rounds after its admission, with its first GET frame taken and no datagram since: the get sets the silence deadline one floor past its admission. The owner takes its next turn one round ahead of that deadline, and `ahead` datagrams that do not parse then stand on the link ahead of what it sent, toward a link end of `ring` posted buffers. `stage` runs ahead of the deadline's turn, for a case that stages that turn's receive call, and `lap` counts the waits a scene ran before this one, each of which takes keys and bytes of its own. Returns the session generation and the count of listed HELLOs that the scene holds once it is drained.
+/// What [`short_wait`] found: the datagrams that stood on the link toward the driver at the turn of its silence deadline, the dropped ones and the owner's unless the link held those back; the datagrams the link delivered toward the driver inside that one turn; and the session generation and the count of listed HELLOs that the scene holds once it is drained.
+struct Waited {
+    stood: usize,
+    drawn: usize,
+    sessions: (u64, usize),
+}
+
+/// A put of 200,000 bytes whose owner stalls while its frames are in flight, and under it a get whose wait ends inside the stall, three rounds after its admission, with its first GET frame taken and no datagram since: the get sets the silence deadline one floor past its admission. The owner takes its next turn one round ahead of that deadline, and `ahead` datagrams that do not parse then stand on the link ahead of what it sent, toward a link end of `ring` posted buffers. `stage` runs ahead of the deadline's call, for a case that stages that call's receive calls, and `seen` behind it; `wait` counts the waits a scene ran before this one, each of which takes keys and bytes of its own.
 ///
-/// Each turn makes one receive call of one batch, and THE READ-THROUGH keeps the deadline's judgment back while that call draws frames and the poll accepts none, in at most `k = max(1, ceil(ring / batch))` turns. The owner's first datagram is frame `ahead + 1`, which the call `ahead / batch` turns behind the deadline's draws. Each turn that keeps the judgment back returns a time at or before the due deadline, so its caller turns again at once. Within `k` turns that turn's poll clears the deadline: requires the put `Published`, the deadline set and cleared in that turn, no session beside the first and no HELLO beside the first's. Past them the turn `k` behind the deadline's is handed its passed time with the owner's datagram unread: requires the opening begun in that turn, the put `Unknown`, the second generation and the opening's one HELLO. Where the link holds the owner's datagrams `back` until the deadline is judged, out of arrival order, and the owner takes no further turn, the receive behind the last dropped datagram draws nothing, and that turn opens though the bound is not spent.
+/// THE DEADLINE'S CALL is the first call of the driver at or past the silence deadline. Its first turn's receive draws one batch. Where the owner's first datagram, frame `ahead + 1`, is in that batch, the poll accepts it and the call makes no further turn. Else the call makes further whole turns at the same time, each with one receive of one batch, until a poll accepts the owner's datagram, a receive draws nothing, or `k = max(1, ceil(ring / batch))` further turns are made. The receive that draws the owner's first datagram is number `ahead / batch`, counted from zero. Where that number is at most `k` and the link hands the owner's datagrams over in order, that receive's poll clears the deadline: requires the record up with no deadline behind the deadline's call, the put `Published`, no session beside the first and no HELLO beside the first's. Else the deadline's own call opens with the owner's datagram unread: requires the opening begun at the deadline's time behind that call, a returned time at or before the call's own, no HELLO listed in that call and one listed in the next round, the put `Unknown` and the second generation. Where the link holds the owner's datagrams `back`, out of arrival order, and the owner takes no further turn, the receive behind the last dropped datagram draws nothing, which ends the reading.
 fn short_wait<'m, D: Datagrams<'m>>(
     scene: &mut Scene<'_, 'm, D>,
-    lap: u8,
+    wait: u8,
     (ahead, ring): (usize, usize),
     back: bool,
-    stage: impl FnOnce(),
-) -> (u64, usize) {
-    let (put, sent) = put_of(200_000, 11 + u64::from(lap));
+    (stage, seen): (impl FnOnce(), impl FnOnce()),
+) -> Waited {
+    let (put, sent) = put_of(200_000, 11 + u64::from(wait));
     let batch = SIZES.batch as usize;
     scene.open(1);
-    let long = scene.submit(key(2 + 2 * lap), put, &sent, 5_000_000);
+    let long = scene.submit(key(2 + 2 * wait), put, &sent, 5_000_000);
     for _ in 0..4 {
         scene.round();
     }
@@ -632,7 +639,7 @@ fn short_wait<'m, D: Datagrams<'m>>(
     }
     let deadline_us = scene.now() + POLICY.silence_floor_us;
     let timed_out = scene.driver.counters().fetch.outcomes.timed_out;
-    let short = scene.submit(key(1 + 2 * lap), Request::Get, &[], 3 * ROUND_US);
+    let short = scene.submit(key(1 + 2 * wait), Request::Get, &[], 3 * ROUND_US);
     let waited = scene.end(short, 4);
     let timed_out = scene.driver.counters().fetch.outcomes.timed_out - timed_out;
     assert_eq!(
@@ -649,36 +656,21 @@ fn short_wait<'m, D: Datagrams<'m>>(
     let stood = crowd(scene, ahead, back);
     scene.silent = back;
     stage();
-    let before = arrivals(scene).0;
-    let mut next = scene.round();
-    let received = arrivals(scene).0 - before;
-    let queued = ahead + if back { 0 } else { stood.len() };
+    let (before, listed) = (arrivals(scene).0, scene.hellos.len());
     assert_eq!(
-        (stood.is_empty(), received as usize),
-        (false, batch.min(queued)),
-        "premise: the deadline's turn received one batch, with datagrams of the owner on the link behind the dropped ones or held back"
+        (scene.now(), stood.is_empty()),
+        (deadline_us, false),
+        "premise: the next call is the deadline's, and datagrams of the owner stood on the link"
     );
-    // THE READ-THROUGH's bound, worked from the ring and the batch, and the turn behind the deadline's whose receive draws the owner's first datagram or, where the link holds that back, nothing.
-    let k = 1.max(ring.div_ceil(batch));
-    let turn = if back {
-        ahead.div_ceil(batch)
-    } else {
-        ahead / batch
-    };
-    let deadline = Standing::Up {
-        silence_us: Some(deadline_us),
-    };
-    let mut turns = 0;
-    while turns < k && scene.driver.record().standing == deadline {
-        assert!(
-            next.is_some_and(|at| at <= deadline_us),
-            "a turn that kept the passed time back returned {next:?}, no time at or before the due deadline, so its caller would not turn again at once"
-        );
-        next = scene.round();
-        turns += 1;
-    }
+    let next = scene.round();
+    seen();
+    let drawn = (arrivals(scene).0 - before) as usize;
     let judged = scene.driver.record().standing;
-    let (weighed, ended, sessions) = if !back && turn <= k {
+    let in_the_turn = scene.hellos.len() - listed;
+    // The bound of the call's further turns, worked from the ring and the batch, against the receive of the deadline's call, counted from zero, that draws the owner's first datagram.
+    let k = 1.max(ring.div_ceil(batch));
+    let reached = !back && ahead / batch <= k;
+    let (weighed, ended, sessions) = if reached {
         (
             Standing::Up { silence_us: None },
             Outcome::Published,
@@ -686,9 +678,20 @@ fn short_wait<'m, D: Datagrams<'m>>(
         )
     } else {
         let opening = Standing::Opening {
-            began_us: deadline_us + turn.min(k) as u64 * ROUND_US,
+            began_us: deadline_us,
         };
         (opening, Outcome::Unknown, (2, 2))
+    };
+    let deadline = Standing::Up {
+        silence_us: Some(deadline_us),
+    };
+    // The round behind the deadline's call, in which an opening of that call sends its HELLO.
+    scene.round();
+    let left = scene.hellos[listed..].to_vec();
+    let hellos = if reached {
+        vec![]
+    } else {
+        vec![deadline_us + ROUND_US]
     };
     for bytes in stood.iter().filter(|_| back) {
         scene.net.borrow_mut().inject(0, bytes);
@@ -697,52 +700,78 @@ fn short_wait<'m, D: Datagrams<'m>>(
     let outcome = scene.end(long, 5_000).outcome;
     assert_eq!(outcome, ended, "the long put ended {outcome:?}");
     assert_eq!(
-        (set, judged, turns),
-        (deadline, weighed, turn.min(k)),
-        "the get set the deadline, and the turn that judged it weighed what the receive calls from the deadline's turn on drew"
+        (set, judged, in_the_turn, left),
+        (deadline, weighed, 0, hellos),
+        "the get set the deadline, the deadline's own call judged it behind what its receive calls drew and sent no HELLO, and an opening's HELLO left in the round behind it"
     );
-    sessions
+    assert!(
+        reached || next.is_some_and(|at| at <= deadline_us),
+        "the call that opened returned {next:?}, no time at or before its own"
+    );
+    Waited {
+        stood: ahead + if back { 0 } else { stood.len() },
+        drawn,
+        sessions,
+    }
 }
 
-/// Drains `scene` behind its last [`short_wait`] and holds the driver's session generation and the HELLOs the scene listed to `sessions`, which that wait returned.
-fn settled<'m, D: Datagrams<'m>>(mut scene: Scene<'_, 'm, D>, sessions: (u64, usize)) {
+/// Drains `scene` behind its last [`short_wait`] and holds the driver's session generation and the HELLOs the scene listed to what that wait returned.
+fn settled<'m, D: Datagrams<'m>>(mut scene: Scene<'_, 'm, D>, waited: &Waited) {
     scene.drain();
     assert_eq!(
         (scene.driver.session_generation(0), scene.hellos.len()),
-        sessions,
-        "the sessions and the HELLOs behind the deadline's turn"
+        waited.sessions,
+        "the sessions and the HELLOs behind the deadline's call"
     );
 }
 
-/// [`short_wait`] over the link's end itself, whose receive ring holds `ring` buffers, with the owner's datagrams behind `ahead` dropped ones in arrival order.
-fn a_short_wait_ends_under_a_long_put(ahead: usize, ring: usize) {
+/// [`short_wait`] over the link's end itself, whose receive ring holds `ring` buffers, with the owner's datagrams behind `ahead` dropped ones in arrival order. Requires the deadline's call to have drawn what `receives` receive calls of one batch draw from the datagrams that stood, a count of calls that each case works by hand.
+fn a_short_wait_ends_under_a_long_put(ahead: usize, ring: usize, receives: usize) {
     let sizes = Sizes { ring, ..SIZES };
     scene_sized(0x10AD, slot_zero, &[], sizes, |mut scene| {
-        let sessions = short_wait(&mut scene, 0, (ahead, ring), false, || ());
-        settled(scene, sessions);
+        let waited = short_wait(&mut scene, 0, (ahead, ring), false, (|| (), || ()));
+        assert_eq!(
+            waited.drawn,
+            (receives * SIZES.batch as usize).min(waited.stood),
+            "the datagrams the deadline's call drew, against {receives} receive calls of one batch over the {} that stood",
+            waited.stood
+        );
+        settled(scene, &waited);
     });
 }
 
-/// [`short_wait`] over [`Staged`](super::staged::Staged) with no receive ring, where a full batch of dropped datagrams stands ahead of the owner's and the receive call of the deadline's turn does with the frames it draws what `stage` says. Requires that call, the one staged call of the scene, to have given `gave`.
-fn a_short_wait_ends_behind_a_staged_receive(stage: Stage, gave: Gave) {
+/// [`short_wait`] over [`Staged`](super::staged::Staged), whose link end has `ring` posted buffers, with `ahead` dropped datagrams ahead of the owner's, which the link holds `back` or hands over in order, and the receive calls of the deadline's call staged by `stages`, the first receive's stage first. Requires that call to have made `calls` receive calls, the first of which gave `gave`.
+fn a_short_wait_ends_behind_staged_receives(
+    (ahead, ring): (usize, usize),
+    back: bool,
+    stages: &[Stage],
+    (calls, gave): (usize, &[Gave]),
+) {
     let staging = Rc::new(Staging::default());
     let carrier = Rc::clone(&staging);
-    scene_over(0x10AD, slot_zero, &[], SIZES, 0, carrier, |mut scene| {
-        let ahead = (SIZES.batch as usize, 0);
-        let sessions = short_wait(&mut scene, 0, ahead, false, || staging.stage.set(stage));
+    let sizes = Sizes { ring, ..SIZES };
+    scene_over(0x10AD, slot_zero, &[], sizes, 0, carrier, |mut scene| {
+        let made = std::cell::Cell::new(Vec::new());
+        let stage = || {
+            staging.stages.borrow_mut().extend(stages);
+            staging.gave.borrow_mut().clear();
+        };
+        let seen = || made.set(staging.gave.borrow().clone());
+        let waited = short_wait(&mut scene, 0, (ahead, ring), back, (stage, seen));
+        let made = made.take();
         assert_eq!(
-            staging.gave.get(),
-            Some(gave),
-            "what the staged receive call of the deadline's turn drew, returned and attributed to the second endpoint"
+            (made.len(), &made[..gave.len()]),
+            (calls, gave),
+            "the receive calls of the deadline's call, and what the first of them drew, returned and attributed to the second endpoint"
         );
-        settled(scene, sessions);
+        settled(scene, &waited);
     });
 }
 
 /// A request's wait that ends while a healthy owner is slow opens no session: the owner is heard again inside the silence floor, and the put under way ends `Published` under the session it began in.
 #[test]
 fn a_short_wait_under_a_long_healthy_put_opens_nothing() {
-    a_short_wait_ends_under_a_long_put(0, 0);
+    a_short_wait_ends_under_a_long_put(0, 0, 1);
 }
 
 /// The control of the short wait: at a zero floor the silence opens a session at once, whose READY replaces the session the long put runs under, and the put ends `Unknown`.
@@ -750,53 +779,55 @@ fn a_short_wait_under_a_long_healthy_put_opens_nothing() {
 #[should_panic(expected = "the long put ended Unknown")]
 fn negative_control_at_a_zero_floor_the_long_put_ends_unknown() {
     let _planted = plant(Plant::ZeroFloor);
-    a_short_wait_ends_under_a_long_put(0, 0);
+    a_short_wait_ends_under_a_long_put(0, 0, 1);
 }
 
-/// The owner's datagram inside the batch of the deadline's turn clears the deadline behind dropped datagrams: one fewer than a batch of them stands ahead of it, the one receive returns it last, and the put ends `Published` under its session.
+/// The owner's datagram inside the batch of the deadline's turn clears the deadline behind dropped datagrams: one fewer than a batch of them stands ahead of it, the one receive returns it last, and the put ends `Published` under its session. A call whose first turn's poll cleared the deadline makes that one turn and no other.
 #[test]
 fn an_owners_datagram_inside_the_deadline_turns_batch_clears_the_deadline() {
-    a_short_wait_ends_under_a_long_put(SIZES.batch as usize - 1, 0);
+    a_short_wait_ends_under_a_long_put(SIZES.batch as usize - 1, 0, 1);
 }
 
-/// THE READ-THROUGH reads an owner's datagram that stands behind a full batch of dropped datagrams at the deadline's turn. That turn's receive draws the dropped datagrams alone and its poll accepts none, so the turn keeps the passed time from the policy; the next turn's poll accepts the owner's datagram, which clears the deadline, and the put under way ends `Published` under the session it began in. A turn that hands the policy its passed time at the deadline whatever its receive drew opens a session over the healthy owner there, and that opening's READY ends the put `Unknown`.
+/// The call at a due silence deadline reads an owner's datagram that stands behind a full batch of dropped datagrams at the deadline's call. That call's first receive draws the dropped datagrams alone and its poll accepts none, so the same call makes a further turn, whose receive draws the owner's datagram and whose poll accepts it: the deadline is cleared inside the deadline's own call, no session opens, and the put under way ends `Published` under the session it began in. The call made two receive calls. A turn that judges the deadline on its one receive opens a session over the healthy owner there, and that opening's READY ends the put `Unknown`.
 #[test]
-fn a_due_deadline_waits_behind_a_batch_of_dropped_datagrams_for_the_owners_datagram() {
-    a_short_wait_ends_under_a_long_put(SIZES.batch as usize, 0);
+fn a_due_deadline_reads_on_behind_a_batch_of_dropped_datagrams_to_the_owners_datagram() {
+    a_short_wait_ends_under_a_long_put(SIZES.batch as usize, 0, 2);
 }
 
-/// Each silence is granted THE READ-THROUGH's turns anew: two waits of one scene each end with a full batch of dropped datagrams ahead of the owner's at the deadline's turn, and each deadline is cleared a turn later, with both puts `Published` under the one session. A count of kept-back turns that the first silence's clearing left standing hands the second deadline's turn its passed time, and the driver opens there.
+/// Each due silence is read on from anew: two waits of one scene each end with a full batch of dropped datagrams ahead of the owner's at the deadline's call, and each deadline is cleared inside its own call, with both puts `Published` under the one session. A count of further turns that the first reading left standing spends the bound of one before the second deadline's call, and the driver opens there.
 #[test]
-fn each_due_silence_is_granted_the_read_through_anew() {
+fn each_due_silence_is_read_on_from_anew() {
     scene_built(0x10AD, slot_zero, &[], 0, |mut scene| {
         let ahead = (SIZES.batch as usize, 0);
-        short_wait(&mut scene, 0, ahead, false, || ());
-        let sessions = short_wait(&mut scene, 1, ahead, false, || ());
-        settled(scene, sessions);
+        short_wait(&mut scene, 0, ahead, false, (|| (), || ()));
+        let waited = short_wait(&mut scene, 1, ahead, false, (|| (), || ()));
+        settled(scene, &waited);
     });
 }
 
-/// The bound of THE READ-THROUGH at a ring of zero, which the link's end reports unless a case sets one, is one turn: two receive calls draw two batches. The owner's datagram behind one frame less than two batches is the last frame of the second call, and its poll clears the deadline; behind two batches it stands unread when the second turn is handed its passed time, and the driver opens over the healthy owner. A bound of no turn fails the first arm and one of two turns the second.
+/// The bound of the further turns at a ring of zero, which the link's end reports unless a case sets one, is one further turn: the deadline's call makes two receive calls, which draw two batches. The owner's datagram behind one frame less than two batches is the last frame of the second call, and its poll clears the deadline; behind two batches it stands unread when the second turn ends, and the deadline's own call opens over the healthy owner, with its HELLO in the next call. A bound of no further turn fails the first arm, and one of two further turns reads the owner's datagram in the second.
 #[test]
-fn at_a_ring_of_zero_the_read_through_reads_two_batches_and_opens_behind_them() {
+fn at_a_ring_of_zero_a_due_deadline_reads_two_batches_and_opens_behind_them_in_its_own_call() {
     let batch = SIZES.batch as usize;
-    a_short_wait_ends_under_a_long_put(2 * batch - 1, 0);
-    a_short_wait_ends_under_a_long_put(2 * batch, 0);
+    a_short_wait_ends_under_a_long_put(2 * batch - 1, 0, 2);
+    a_short_wait_ends_under_a_long_put(2 * batch, 0, 2);
 }
 
-/// The bound of THE READ-THROUGH follows the transport's receive ring: over a ring of two batches it is two turns, so three receive calls draw three batches. A backlog that the ring holds, the owner's datagram its last frame, is read through; so is the owner's datagram as the last frame of the third call; and behind three batches the third turn is handed its passed time and the driver opens. A bound of one turn whatever the ring opens in the second arm, and one of three turns clears the deadline in the third.
+/// The bound of the further turns follows the transport's receive ring: over a ring of two batches it is two further turns, so the deadline's call makes up to three receive calls. A backlog that the ring holds, the owner's datagram its last frame, is read through in two calls; the owner's datagram as the last frame of the third call is read in three; and behind three batches the deadline's own call opens behind its third receive. A bound of one further turn whatever the ring opens in the second arm, and one of three further turns clears the deadline in the third.
 #[test]
-fn over_a_ring_of_two_batches_the_read_through_reads_three_batches_and_opens_behind_them() {
+fn over_a_ring_of_two_batches_a_due_deadline_reads_three_batches_and_opens_behind_them_in_its_own_call()
+ {
     let batch = SIZES.batch as usize;
     let ring = 2 * batch;
-    a_short_wait_ends_under_a_long_put(ring - 1, ring);
-    a_short_wait_ends_under_a_long_put(3 * batch - 1, ring);
-    a_short_wait_ends_under_a_long_put(3 * batch, ring);
+    a_short_wait_ends_under_a_long_put(ring - 1, ring, 2);
+    a_short_wait_ends_under_a_long_put(3 * batch - 1, ring, 3);
+    a_short_wait_ends_under_a_long_put(3 * batch, ring, 3);
 }
 
-/// The bound of THE READ-THROUGH rounds a ring that is no whole count of batches up: over a ring of nine buffers and a batch of eight it is two turns. The owner falls silent, a get's wait ends and sets the silence deadline one floor past its admission, and from the deadline's turn on eight datagrams that do not parse stand on the link at each turn, so each receive draws a batch and no poll accepts one. The record reads up with its deadline at the deadline's turn and one round later, and holds an opening that began two rounds behind the deadline. Each standing is written out and none is worked from the bound: a bound that divides the ring by the batch and drops the remainder is one turn, and opens one round later.
+/// With its owner gone, the driver opens in the call at the silence deadline itself, behind the further turns of its bound, and sends the opening's HELLO in the next call. The bound rounds a ring that is no whole count of batches up: over a ring of nine buffers and a batch of eight it is two further turns. The owner falls silent, a get's wait ends and sets the silence deadline one floor past its admission, and at the deadline's call forty datagrams that do not parse stand on the link, a stranger's frames that never end within the bound. That one call draws twenty-four of them, three receive calls of eight, and leaves sixteen; the record holds an opening that began at the deadline's time; the call returns a time at or before its own; no HELLO is listed in it and one is listed in the next round. Each value is written out and none is worked from the bound. A bound that divides the ring by the batch and drops the remainder draws sixteen; a reading with no bound draws all forty; and a judgment put off to a later call leaves the record up behind the deadline's call.
 #[test]
-fn over_a_ring_of_nine_and_a_batch_of_eight_a_due_deadline_is_judged_two_rounds_later() {
+fn with_its_owner_gone_a_due_deadline_opens_in_its_own_call_behind_three_receives_of_a_strangers_frames()
+ {
     assert_eq!(SIZES.batch, 8, "premise: the hub's batch is eight");
     let sizes = Sizes { ring: 9, ..SIZES };
     scene_sized(0x10AD, slot_zero, &[], sizes, |mut scene| {
@@ -816,85 +847,183 @@ fn over_a_ring_of_nine_and_a_batch_of_eight_a_due_deadline_is_judged_two_rounds_
         while scene.now() < deadline_us {
             scene.round();
         }
-        let before = arrivals(&scene).0;
-        let standings = [(); 3].map(|()| {
-            for _ in 0..8 {
-                scene.net.borrow_mut().inject(0, &UNPARSEABLE);
-            }
-            scene.round();
-            scene.driver.record().standing
-        });
-        assert_eq!(
+        for _ in 0..40 {
+            scene.net.borrow_mut().inject(0, &UNPARSEABLE);
+        }
+        let (before, listed) = (arrivals(&scene).0, scene.hellos.len());
+        let next = scene.round();
+        let at_the_deadline = (
             arrivals(&scene).0 - before,
-            24,
-            "premise: each of the three turns received its eight datagrams"
+            scene.driver.record().standing,
+            scene.hellos.len() - listed,
+            next.is_some_and(|at| at <= deadline_us),
         );
         let opening = Standing::Opening {
-            began_us: deadline_us + 2 * ROUND_US,
+            began_us: deadline_us,
         };
         assert_eq!(
-            standings,
-            [up, up, opening],
-            "the standing behind the deadline's turn, one round later and two rounds later"
+            at_the_deadline,
+            (24, opening, 0, true),
+            "the datagrams the deadline's call drew, the record behind it, the HELLOs listed in it, and whether it returned a time at or before its own"
+        );
+        scene.round();
+        assert_eq!(
+            (arrivals(&scene).0 - before, &scene.hellos[listed..]),
+            (32, &[deadline_us + ROUND_US][..]),
+            "one round later: a call with no due silence deadline drew its one batch, and the opening's HELLO left in it"
         );
     });
 }
 
-/// A datagram of the owner that the link hands over out of arrival order is outside THE READ-THROUGH's premises. A full batch of dropped datagrams stands at the deadline's turn over a ring of two batches, whose bound is two turns, and the link holds the owner's datagrams back. The deadline's turn keeps the passed time back; the next turn's receive draws nothing, so that turn is handed its passed time and opens, one turn inside the bound, and the READY of its opening ends the put `Unknown`. A read-through that waited its bound out whatever its receive drew opens a turn later.
+/// A receive that draws nothing ends the further turns inside their bound. A full batch of dropped datagrams stands at the deadline's call over a ring of two batches, whose bound is two further turns, and the link holds the owner's datagrams back, out of arrival order. The call's first receive draws the batch; the second draws nothing, which ends the reading, and the deadline's own call opens behind two receive calls, with the READY of its opening ending the put `Unknown`. A reading that made the turns of its bound whatever a receive drew makes a third call.
 #[test]
-fn a_turn_whose_receive_draws_nothing_ends_the_read_through_inside_its_bound() {
-    let (batch, ring) = (SIZES.batch as usize, 2 * SIZES.batch as usize);
-    let sizes = Sizes { ring, ..SIZES };
-    scene_sized(0x10AD, slot_zero, &[], sizes, |mut scene| {
-        let sessions = short_wait(&mut scene, 0, (batch, ring), true, || ());
-        settled(scene, sessions);
-    });
+fn a_receive_that_draws_nothing_ends_the_reading_inside_its_bound() {
+    let batch = SIZES.batch as usize;
+    let drew = Gave {
+        drawn: 8,
+        returned: 8,
+        second: 0,
+    };
+    let none = Gave {
+        drawn: 0,
+        returned: 0,
+        second: 0,
+    };
+    a_short_wait_ends_behind_staged_receives((batch, 2 * batch), true, &[], (2, &[drew, none]));
 }
 
-/// THE READ-THROUGH reads what the receive drew and not what it returned: the transport refuses inside its receive the full batch that stands ahead of the owner's datagram at the deadline's turn, and returns none of it. The turn keeps the passed time back, the next turn's poll accepts the owner's datagram, and the put ends `Published` under its session. The staged call is held to what the case names: eight frames drawn and none returned. A turn that weighed the count its receive returned, or what its polls received, opens over the healthy owner.
+/// A due silence deadline over an empty transport makes one further turn and opens. No datagram stands on the link at the deadline's call: the link holds the owner's datagrams back, over a ring of two batches, whose bound is two further turns. The call's first receive draws nothing, which the call does not read, so it makes one further turn; that turn's receive draws nothing as well, which ends the reading, and the deadline's own call opens behind two receive calls. A call that judged at once behind a first receive that returned none makes one call, and one that made the turns of its bound makes three.
 #[test]
-fn a_batch_the_transport_refuses_in_its_receive_keeps_a_due_deadlines_judgment_back() {
-    let gave = Gave {
+fn a_due_deadline_over_an_empty_transport_makes_one_further_turn_and_opens() {
+    let batch = SIZES.batch as usize;
+    let none = Gave {
+        drawn: 0,
+        returned: 0,
+        second: 0,
+    };
+    a_short_wait_ends_behind_staged_receives((0, 2 * batch), true, &[], (2, &[none, none]));
+}
+
+/// The further turns go by what a receive drew and not by what it returned. Two batches of dropped datagrams stand ahead of the owner's at the deadline's call, over a ring of two batches. The transport refuses the second batch inside its receive and returns none of it: that receive drew eight frames, so the call reads on, and its third receive draws the owner's datagram, whose poll clears the deadline; the put ends `Published` under its session. A reading that ended at a receive that returned none, or at a turn whose polls received none, opens over the healthy owner behind the second call. The second arm refuses the call's first batch, at a ring of zero: the call still reads on, and its second receive draws the owner's datagram.
+#[test]
+fn a_batch_the_transport_refuses_in_its_receive_is_read_on_from() {
+    let batch = SIZES.batch as usize;
+    let passed = Gave {
+        drawn: 8,
+        returned: 8,
+        second: 0,
+    };
+    let refused = Gave {
         drawn: 8,
         returned: 0,
         second: 0,
     };
-    a_short_wait_ends_behind_a_staged_receive(Stage::Refuse, gave);
+    let stages = [Stage::Pass, Stage::Refuse];
+    a_short_wait_ends_behind_staged_receives(
+        (2 * batch, 2 * batch),
+        false,
+        &stages,
+        (3, &[passed, refused]),
+    );
+    a_short_wait_ends_behind_staged_receives((batch, 0), false, &[Stage::Refuse], (2, &[refused]));
 }
 
-/// THE READ-THROUGH counts a frame whichever endpoint it was filed for: on a transport of one queue the full batch ahead of the owner's datagram at the deadline's turn is filed for the driver's second endpoint, so the poll of the endpoint whose deadline is due receives nothing. The turn keeps the passed time back, the next turn's poll accepts the owner's datagram, and the put ends `Published` under its session. The staged call is held to what the case names: eight frames drawn and eight returned, each filed for the second endpoint. A turn that weighed what the endpoint's own poll received opens over the healthy owner.
+/// The further turns count a frame whichever endpoint it was filed for. Two batches of dropped datagrams stand ahead of the owner's at the deadline's call, over a ring of two batches, and on a transport of one queue the second batch is filed for the driver's second endpoint, so the poll of the endpoint whose deadline is due receives nothing in that turn. The receive drew eight frames, so the call reads on, and its third receive draws the owner's datagram, whose poll clears the deadline; the put ends `Published` under its session. A reading that weighed what the endpoint's own poll received opens over the healthy owner behind the second call.
 #[test]
-fn a_batch_filed_for_another_endpoint_keeps_a_due_deadlines_judgment_back() {
-    let gave = Gave {
+fn a_batch_filed_for_another_endpoint_is_read_on_from() {
+    let batch = SIZES.batch as usize;
+    let passed = Gave {
+        drawn: 8,
+        returned: 8,
+        second: 0,
+    };
+    let beside = Gave {
         drawn: 8,
         returned: 8,
         second: 8,
     };
-    a_short_wait_ends_behind_a_staged_receive(Stage::Beside, gave);
+    let stages = [Stage::Pass, Stage::Beside];
+    a_short_wait_ends_behind_staged_receives(
+        (2 * batch, 2 * batch),
+        false,
+        &stages,
+        (3, &[passed, beside]),
+    );
 }
 
-/// The reader that THE READ-THROUGH asks says a silence deadline is due exactly where the decision opens a record that reads up on the passed time: at each standing of the decision's table, against that table's column of the passed time at [`NOW`] and against the decision one microsecond to each side of it. A reader that took a deadline still ahead as due, or a down record's next-open time as a silence, fails a row.
+/// A call makes a further turn exactly where its turn's passed time opens a session from a record that reads up, and every other call makes one receive call. One history over a transport that lists each receive call: the driver's first turn, whose passed time opens each endpoint from down; the turns of the first endpoint's handshake; the turns of the second endpoint, where no owner stands, whose first opening fails and whose passed time opens the next from down one backoff later; the turns of a put and of a get under a session with no deadline; the turns under a silence deadline that is not yet due; and the call at the due deadline, behind a full batch of dropped datagrams, which makes two receive calls, the second of which draws the owner's datagram. The history's receive calls are its calls and one: a call that makes more than one receive call behind a passed time that opens from down, or at a deadline still ahead, makes the count larger.
 #[test]
-fn the_reader_says_a_silence_is_due_exactly_where_the_passed_time_opens_a_record_that_reads_up() {
-    let bounds = bounds(POLICY);
-    for (standing, row) in STANDINGS.into_iter().zip(TABLE) {
-        let record = Record {
-            generation: 7,
-            failed: 1,
-            standing,
-        };
-        let due = record.up() && row[0] == Row::Open;
-        assert_eq!(
-            record.silence_due(NOW),
-            due,
-            "{standing:?} at the table's time"
-        );
-        for now_us in [NOW - 1, NOW + 1] {
-            let opens = decide(&bounds, record, Signal::Tick, now_us).1 == Some(Action::Open);
-            let due = record.up() && opens;
-            assert_eq!(record.silence_due(now_us), due, "{standing:?} at {now_us}");
+fn every_call_of_a_history_makes_one_receive_but_the_call_at_the_due_deadline() {
+    let staging = Rc::new(Staging::default());
+    let carrier = Rc::clone(&staging);
+    scene_over(0x10AD, slot_zero, &[], SIZES, 0, carrier, |mut scene| {
+        let calls = || staging.gave.borrow().len();
+        let at_the_deadline = std::cell::Cell::new((0, 0));
+        let stage = || at_the_deadline.set((calls(), 0));
+        let seen = || at_the_deadline.set((at_the_deadline.get().0, calls()));
+        let ahead = (SIZES.batch as usize, 0);
+        // Two opening times and ten rounds, in which the second endpoint's first opening fails and its passed time opens the next from down.
+        for _ in 0..2 * OPEN_US / ROUND_US + 10 {
+            scene.round();
         }
-    }
+        let waited = short_wait(&mut scene, 0, ahead, false, (stage, seen));
+        let (before, behind) = at_the_deadline.get();
+        let second = scene.driver.record_of(1);
+        assert_eq!(
+            (behind - before, calls() as u64, waited.sessions),
+            (2, scene.turn + 1, (1, 1)),
+            "the receive calls of the deadline's call, those of the whole history against its calls and one, and the first endpoint's sessions"
+        );
+        assert!(
+            second.failed > 0,
+            "premise: an opening of the second endpoint failed inside the history, so a call whose passed time opened from down behind it is among the history's calls: {second:?}"
+        );
+        settled(scene, &waited);
+    });
+}
+
+/// Each turn of a call counts its own failed poll. The owner falls silent, a get's wait ends and sets the silence deadline, and from the deadline's call on the link fails every receive call of the driver's end. That call's first turn counts its failed poll and leaves the due silence deadline unjudged; the further turn's receive fails as well, draws no frame, and so ends the reading, and the call opens at the deadline's time. Two polls failed in that call, and the count of failed polls rose by two. A count held to one a call reads one, fewer polls than failed.
+#[test]
+fn a_call_whose_two_turns_each_fail_their_receive_counts_two_failed_polls() {
+    scene_built(0x10AD, slot_zero, &[], 0, |mut scene| {
+        scene.open(1);
+        scene.silent = true;
+        let deadline_us = scene.now() + POLICY.silence_floor_us;
+        let short = scene.submit(key(1), Request::Get, &[], 3 * ROUND_US);
+        let waited = scene.end(short, 4).outcome;
+        while scene.now() < deadline_us {
+            scene.round();
+        }
+        let up = Standing::Up {
+            silence_us: Some(deadline_us),
+        };
+        let failed = scene.driver.counters().failed_polls;
+        assert_eq!(
+            (waited, scene.driver.record().standing, failed),
+            (Outcome::Expired, up, 0),
+            "premise: the get's wait set the deadline, and no poll has failed"
+        );
+        let failing = Faults {
+            error: 100,
+            ..Default::default()
+        };
+        scene.net.borrow_mut().set_faults(0, failing);
+        scene.round();
+        let opening = Standing::Opening {
+            began_us: deadline_us,
+        };
+        let counters = scene.driver.counters();
+        assert_eq!(
+            (
+                counters.failed_polls,
+                counters.last_failure,
+                scene.driver.record().standing
+            ),
+            (2, Some(Some(libc::EIO)), opening),
+            "the failed polls behind the deadline's call, what the last of them named, and the record"
+        );
+        scene.net.borrow_mut().set_faults(0, Faults::default());
+    });
 }
 
 pub(super) const LATE_READ: Sizes = Sizes {
@@ -2981,7 +3110,7 @@ const FIRST_UP: (Standing, u64, SessionState, usize) = (
     1,
 );
 
-/// Datagrams the client drops are no word of the owner's: behind a relaunch in place the driver opens again though such datagrams arrive in every round. The owner is relaunched in place, its successor up at once, while the session reads up at the driver and the route still binds that session's tenure. From the relaunch on every round delivers two datagrams toward the driver: one that does not parse, and a keyed frame from the owner's address that the session table refuses. A get admitted behind the relaunch ends by the engine's wait with its first GET frame taken: it shows silence and sets the deadline one floor past its admission, though two datagrams a round reached the client since that admission. The deadline stands under that traffic until its own turn. Each turn's receive draws the two datagrams and its poll accepts neither, so the read-through keeps the deadline's judgment back in the turns of its bound, `k = max(1, ceil(ring / batch))`; the turn behind them opens with no case code opening, no refusal forced and the route as it was: one HELLO leaves, `k + 1` rounds behind the deadline, its READY starts the second generation within the floor and two opening times of the get's end, and a put ends `Published` and its get `Complete` with the put's bytes while the traffic goes on.
+/// Datagrams the client drops are no word of the owner's: behind a relaunch in place the driver opens again though such datagrams arrive in every round. The owner is relaunched in place, its successor up at once, while the session reads up at the driver and the route still binds that session's tenure. From the relaunch on every round delivers two datagrams toward the driver: one that does not parse, and a keyed frame from the owner's address that the session table refuses. A get admitted behind the relaunch ends by the engine's wait with its first GET frame taken: it shows silence and sets the deadline one floor past its admission, though two datagrams a round reached the client since that admission. The deadline stands under that traffic until its own turn, which opens with no case code opening, no refusal forced and the route as it was: one HELLO leaves, its READY starts the second generation within the floor and two opening times of the get's end, and a put ends `Published` and its get `Complete` with the put's bytes while the traffic goes on.
 #[test]
 fn a_driver_behind_a_relaunch_in_place_opens_again_under_datagrams_its_client_drops() {
     let wait_us = 1_000;
@@ -3032,19 +3161,14 @@ fn a_driver_behind_a_relaunch_in_place_opens_again_under_datagrams_its_client_dr
             stood &= reads(&scene) == (armed, 1, SessionState::Active, 1);
         }
         let bound = scene.routes.route(shard);
-        // The read-through's bound, worked from the link end's ring and the batch: the turns from the deadline's on that keep its judgment back. The turn behind them opens, and the HELLO leaves in the next.
-        let k = 1.max(SIZES.ring.div_ceil(SIZES.batch as usize)) as u64;
+        // The deadline's turn opens, and the HELLO leaves in the next.
         scene.round();
         scene.round();
-        let early = scene.hellos[1..].to_vec();
-        for _ in 0..k {
-            scene.round();
-        }
         let left = scene.hellos[1..].to_vec();
         assert_eq!(
-            (set, stood, early, left),
-            (armed, true, vec![], vec![silence_us + (k + 1) * ROUND_US]),
-            "the get's silence sets the deadline, the deadline stands under the dropped datagrams, no HELLO leaves in the two rounds from its turn on, and the turn behind the read-through's sends one"
+            (set, stood, left),
+            (armed, true, vec![silence_us + ROUND_US]),
+            "the get's silence sets the deadline, the deadline stands under the dropped datagrams, and its turn sends one HELLO"
         );
         assert_eq!(
             bound, route,

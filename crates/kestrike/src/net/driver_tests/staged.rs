@@ -1,15 +1,16 @@
-//! A transport of two endpoints over one link end, for the cases that stage what one receive call does with the frames it draws.
+//! A transport of two endpoints over one link end, for the cases that stage what each receive call of a turn does with the frames it draws and that count a turn's receive calls.
 //!
 //! Invariants owned by this module:
 //!
 //! - ONE QUEUE: every receive draws from the link end's one queue, and a datagram is the first endpoint's unless the case staged the call that draws it.
-//! - A STAGE LASTS ONE CALL: the receive call behind [`Stage::Refuse`] or [`Stage::Beside`] takes the stage on its entry, ahead of its draw, so the next call passes what it draws also behind a draw that failed.
+//! - A STAGE LASTS ONE CALL: each receive call takes the first stage of [`Staging::stages`] on its entry, ahead of its draw, so the next call takes the next one also behind a draw that failed, and a call that finds no stage passes what it draws.
 //! - A REFUSAL WRITES NO SLOT OF ITS CALLER: the refused frames are drawn into slots of the call's own, and the caller's leases and their metadata stand as the call found them.
-//! - A STAGED CALL LEAVES ITS REPORT: [`Staging::gave`] holds what the latest call behind a stage other than [`Stage::Pass`] drew and returned, where its draw succeeded, which a case holds its stage to.
+//! - EVERY CALL LEAVES ITS REPORT: [`Staging::gave`] holds, in call order, what each receive call whose draw succeeded drew and returned, a call that passed its frames among them, so its length is the count of those calls since a case last took it.
 //! - THE COUNT IS THE LINK END'S: [`Datagrams::rx_drawn`] gives the link end's count, which holds a frame this transport refused, as the seam requires of a transport that wraps another.
 //! - NO OWNER STANDS AT THE SECOND ENDPOINT: a send to it is taken whole and carried nowhere, so its client's openings draw no answer.
 
-use std::cell::Cell;
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use crate::net::datagram::{DatagramError, Datagrams, Outgoing, PeerId, Received};
@@ -21,7 +22,7 @@ use super::Carrier;
 /// The slots a refusing call draws into, which bound the batch of a scene over [`Staged`].
 const OWN_SLOTS: usize = 64;
 
-/// What [`Staged`] does with the frames its next receive call draws.
+/// What [`Staged`] does with the frames one receive call draws.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Stage {
     /// Hands each on as the link end gave it: a datagram of the first endpoint.
@@ -33,7 +34,7 @@ pub(super) enum Stage {
     Beside,
 }
 
-/// What one staged receive call gave: the frames it drew from the link end, by the rise of the link end's count across its draw, the datagrams it returned to its caller, and how many of those it attributed to the second endpoint.
+/// What one receive call gave: the frames it drew from the link end, by the rise of the link end's count across its draw, the datagrams it returned to its caller, and how many of those it attributed to the second endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Gave {
     pub(super) drawn: u64,
@@ -44,10 +45,10 @@ pub(super) struct Gave {
 /// What a case shares with the transport of its scene.
 #[derive(Default)]
 pub(super) struct Staging {
-    /// What the next receive call does with the frames it draws.
-    pub(super) stage: Cell<Stage>,
-    /// What the latest staged call gave; `None` until one ran.
-    pub(super) gave: Cell<Option<Gave>>,
+    /// What the next receive calls do with the frames they draw, the next call's stage first.
+    pub(super) stages: RefCell<VecDeque<Stage>>,
+    /// What each receive call gave, in call order, since a case last took the list.
+    pub(super) gave: RefCell<Vec<Gave>>,
 }
 
 impl Carrier for Rc<Staging> {
@@ -59,7 +60,7 @@ impl Carrier for Rc<Staging> {
     }
 }
 
-/// The transport: the scene's link end behind the stage its case sets.
+/// The transport: the scene's link end behind the stages its case sets.
 pub(super) struct Staged<'m> {
     end: LinkEnd<'m>,
     staging: Rc<Staging>,
@@ -79,10 +80,10 @@ impl<'m> Datagrams<'m> for Staged<'m> {
         into: &mut [Option<PacketLease<'p>>],
         meta: &mut [Received],
     ) -> Result<usize, DatagramError> {
-        let stage = self.staging.stage.take();
+        let stage = (self.staging.stages.borrow_mut().pop_front()).unwrap_or_default();
         let before = self.end.rx_drawn();
         let returned = match stage {
-            Stage::Pass => return self.end.receive(pool, into, meta),
+            Stage::Pass => self.end.receive(pool, into, meta)?,
             Stage::Refuse => {
                 // The call's own slots, on its stack, as many as the caller's: each refused frame's buffer returns to the pool where they drop.
                 let room = into.len().min(meta.len());
@@ -101,11 +102,13 @@ impl<'m> Datagrams<'m> for Staged<'m> {
             }
         };
         let second = |entry: &&Received| entry.peer == Some(PeerId(1));
-        self.staging.gave.set(Some(Gave {
+        let gave = Gave {
             drawn: self.end.rx_drawn() - before,
             returned,
             second: meta[..returned].iter().filter(second).count(),
-        }));
+        };
+        // The list is the case's own and grows outside what a scene counts as the driver's allocations, as the link's own records do.
+        crate::instrument::unmeasured(|| self.staging.gave.borrow_mut().push(gave));
         Ok(returned)
     }
 

@@ -1418,45 +1418,6 @@ fn a_receive_offered_more_slots_than_its_batch_takes_one_batch_and_leaves_the_re
     assert_eq!(f.arena.report(PoolKind::PacketReceive).free, COUNT);
 }
 
-/// A frame of the peer behind frames the transport refuses on their bytes is reached by the receive calls that draw the refused ones, one batch a call, whatever those calls return. Over a burst whose batch is two, three frames for another destination stand at the port ahead of one frame of the peer. The first call draws two of the refused frames and returns none, and the count of drawn frames rises by two; the second draws the third and the peer's frame, and leases the peer's into slot 0, with the count at four. So the rise of that count, and not the count a call returns, tells a caller that a call took frames off the port while a frame of the peer may stand behind them. A receive that counted only the frames it handed over leaves the count at zero behind the first call, and one that drew no further frame behind a call of refused ones leases nothing in the second.
-#[test]
-fn refused_frames_ahead_of_the_peers_are_drawn_a_batch_a_call_and_counted_where_a_call_returns_none()
- {
-    let wire = Wire::new(LOCAL, &PEERS, &mut EngineBudget::unlimited()).unwrap();
-    let (translate, recheck) = (Box::new(iova), Box::new(|| true));
-    let watch = mock::watch();
-    let mut f = fixture_built(mock::arena(), wire, translate, recheck, watch, 8, 2);
-    let (peers, meta) = mock::inbound(&LOCAL, &PEER, b"the peer's");
-    let mut elsewhere = peers.clone();
-    elsewhere[37] ^= 1;
-    let refused = || arrive(&f, &elsewhere, meta, std::ptr::null_mut());
-    let arriving = vec![
-        refused(),
-        refused(),
-        refused(),
-        arrive(&f, &peers, meta, std::ptr::null_mut()),
-    ];
-    f.burst.port_mut().arriving = arriving;
-    let mut leases: [Option<PacketLease<'_>>; 4] = std::array::from_fn(|_| None);
-    let mut meta_out = [Received::default(); 4];
-    assert_eq!(
-        f.burst.receive(f.receive, &mut leases, &mut meta_out),
-        Ok(0),
-        "the first call refuses the batch it drew"
-    );
-    assert_eq!(f.burst.rx_drawn(), 2, "one batch drawn, none handed over");
-    assert_eq!(
-        f.burst.receive(f.receive, &mut leases, &mut meta_out),
-        Ok(1)
-    );
-    let leased = leases[0].as_ref().map(PacketLease::bytes);
-    assert_eq!(leased, Some(b"the peer's".as_slice()));
-    assert_eq!(f.burst.rx_drawn(), 4, "each frame the port returned");
-    assert_eq!(f.burst.report().dropped[Refused::Destination as usize], 3);
-    drop(leases);
-    assert_eq!(f.arena.report(PoolKind::PacketReceive).free, COUNT);
-}
-
 /// Six received frames produce one read hint per cache line of each frame's wire and frame headers, plus one for the head's last byte, during the receive that validates them.
 #[test]
 fn every_received_frame_head_is_hinted_line_by_line() {
