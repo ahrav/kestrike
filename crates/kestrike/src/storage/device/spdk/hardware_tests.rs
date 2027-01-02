@@ -1559,6 +1559,9 @@ fn the_spdk_driver_passes_every_outcome_row_on_the_volume() {
     );
     let arena = arena_on(TestPlatform::linux(), 16, 5);
     let (registration, mut disk) = start(&lock, &env, &arena);
+    // Declared behind the attach, so a check that fails ahead of the first accepted command, or between the
+    // proven stop and the detach, aborts as the checks between them do.
+    let attached = AbortOnUnwind;
     let geometry = disk.geometry();
 
     // Refused: past the capacity, and at the admission depth.
@@ -1662,6 +1665,7 @@ fn the_spdk_driver_passes_every_outcome_row_on_the_volume() {
     disk.pick_completions(&mut CompletionSink::new(&mut out, 4));
     assert!(out.is_empty(), "Stopped produces no later terminal");
     teardown(registration, disk);
+    drop(attached);
     drop((buffer, held));
 
     // A volume over a fresh driver round-trips a record.
@@ -1678,10 +1682,13 @@ fn the_spdk_driver_passes_every_outcome_row_on_the_volume() {
         &mut EngineBudget::new(1 << 24),
     );
     let (registration, mut volume) = volume_of(attach, registration);
+    // Declared behind each volume's attach, so a check that fails with the volume attached aborts.
+    let guard = AbortOnUnwind;
     open_polled(&mut volume, 1 << 20);
     let first = volume.session();
     let old = round_trip(&storage, &mut volume, 9);
     shut(volume, registration);
+    drop(guard);
 
     // A cold start under the next, higher session trusts nothing the first one wrote.
     let storage = hardware_storage_on(RAW, 3 * 16384, 64);
@@ -1697,6 +1704,7 @@ fn the_spdk_driver_passes_every_outcome_row_on_the_volume() {
         &mut EngineBudget::new(1 << 24),
     );
     let (registration, mut volume) = volume_of(attach, registration);
+    let guard = AbortOnUnwind;
     open_polled(&mut volume, 1 << 20);
     let stale = RawRead {
         session: volume.session(),
@@ -1716,6 +1724,7 @@ fn the_spdk_driver_passes_every_outcome_row_on_the_volume() {
     );
     round_trip(&storage, &mut volume, 6);
     shut(volume, registration);
+    drop(guard);
 
     let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();
     env.finish(&watchdog).unwrap();
@@ -2445,10 +2454,11 @@ fn a_stop_with_commands_held_back_from_the_disk_names_its_outcome_and_ends_each_
             ));
         }
         // The arm above that attached gave its driver, and the other ended the case.
-        let (registration, mut disk) =
-            attached.expect("the next arm needs the disk attached again");
-        stop(&mut disk);
-        teardown(registration, disk);
+        let (registration, disk) = attached.expect("the next arm needs the disk attached again");
+        // The driver ends through the shared proven stop, whose failure behind its proven disable is a value:
+        // the case ends on it by its abort, and no unwind runs over a controller that stayed attached.
+        proven_stop((disk, registration), PATIENCE)
+            .unwrap_or_else(|unready| unready.end("the attached-again driver's stop failed"));
         if let Err(refusal) = read {
             panic!("the arena gives the one read its buffer: {refusal:?}");
         }
@@ -2542,9 +2552,10 @@ fn injected_read<'a>(
         other => panic!("an injected read ends otherwise: {other:?}"),
     };
     drop(out);
-    drop(guard);
     table.driver().clear_injection(OPC_READ);
     eprintln!("injection removed");
+    // The guard stands through the removal and its line: the table is still attached.
+    drop(guard);
     let (variant, op, status) = end;
     (
         registration,
@@ -2580,12 +2591,16 @@ fn an_expired_read_held_by_a_synthetic_delay_ends_at_its_late_terminal() {
     let attached = start(&lock, &env, &arena);
     let expire = Some(Duration::from_millis(200));
     let (registration, table, end) = injected_read(&arena, attached, true, expire);
+    // The table is attached and idle: a print that standard error refuses, or a check that fails, aborts
+    // ahead of the teardown.
+    let guard = AbortOnUnwind;
     eprintln!("adapter-only evidence (synthetic, do_not_submit): {end:?}");
     assert!(end.expired);
     assert_eq!((end.variant, end.op), ("Abandoned", Operation::Read));
     assert!(injected(end.status), "{:?}", end.status);
     let disk = shut_table(table, &arena);
     teardown(registration, disk);
+    drop(guard);
     let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();
     env.finish(&watchdog).unwrap();
     assert!(matches!(
@@ -2603,6 +2618,9 @@ fn a_submitted_read_with_a_rewritten_status_fails_with_that_raw_status() {
     let arena = arena_on(TestPlatform::linux(), 16, 5);
     let attached = start(&lock, &env, &arena);
     let (registration, table, end) = injected_read(&arena, attached, false, None);
+    // The table is attached and idle: a print that standard error refuses, or a check that fails, aborts
+    // ahead of the teardown.
+    let guard = AbortOnUnwind;
     eprintln!("submitted status rewrite (do_not_submit false): {end:?}");
     assert_eq!(
         (end.expired, end.variant, end.op),
@@ -2611,6 +2629,7 @@ fn a_submitted_read_with_a_rewritten_status_fails_with_that_raw_status() {
     assert!(injected(end.status), "{:?}", end.status);
     let disk = shut_table(table, &arena);
     teardown(registration, disk);
+    drop(guard);
     let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();
     env.finish(&watchdog).unwrap();
     assert!(matches!(
@@ -2731,9 +2750,10 @@ fn a_read_written_and_not_rung_stays_off_the_device_through_reaping_polls_until_
         bytes == control,
         "the released read gives the bytes the first read of the same range gave"
     );
-    drop(guard);
     let disk = shut_table(table, &arena);
     teardown(registration, disk);
+    // The guard stands through the table's shutdown and the teardown: a step of either that fails aborts.
+    drop(guard);
     let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();
     env.finish(&watchdog).unwrap();
     assert!(matches!(
@@ -3648,8 +3668,9 @@ fn faulted(
         &mut EngineBudget::new(1 << 24),
     );
     let (registration, mut volume) = volume_of(attach, registration);
-    open_polled(&mut volume, 1 << 20);
+    // Declared behind the volume's attach, so an open that fails aborts as every later check does.
     let guard = AbortOnUnwind;
+    open_polled(&mut volume, 1 << 20);
     let (key, payload) = ([7u8; 32], bytes(40 + 2 * 16384 + 5, 7));
     drop(publish(&storage, &mut volume, &key, 40, &payload));
     eprintln!("fis: ready for the fault, timeout_io_us {timeout_io_us}");
@@ -4371,9 +4392,11 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
     let policy = DmaPolicy {
         allow_no_iommu: true,
     };
+    // The metadata service is asked ahead of the registration: a connection that fails unwinds with nothing
+    // registered.
+    let metadata = crate::bind::Imds::connect(60).unwrap();
     let registration = registered(&env, &arena, policy)
         .unwrap_or_else(|unready| unready.end("the production attach's registration failed"));
-    let metadata = crate::bind::Imds::connect(60).unwrap();
     // The gate's bit is read where the attach returns, ahead of the map, the verification and the enabling
     // that the bring-up runs behind it.
     let closed = std::cell::Cell::new(false);
@@ -4398,6 +4421,9 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
         &mut EngineBudget::new(1 << 24),
     );
     let (registration, mut volume) = volume_of(attach, registration);
+    // Declared behind the volume's attach, so a check that fails with the volume attached aborts ahead of
+    // the arena's release.
+    let guard = AbortOnUnwind;
     open_polled(&mut volume, 1 << 20);
     let (start, mut out) = (Instant::now(), Vec::with_capacity(8));
     while volume.authority_state() != crate::failover::serving::State::Serving {
@@ -4421,6 +4447,7 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
     );
     round_trip(&storage, &mut volume, 11);
     shut(volume, registration);
+    drop(guard);
     let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();
     env.finish(&watchdog).unwrap();
     assert!(matches!(
