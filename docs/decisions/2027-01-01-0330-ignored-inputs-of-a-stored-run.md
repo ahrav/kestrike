@@ -12,8 +12,8 @@ and says less, so a run of before this entry that is to credit a row runs again.
 No row of a ledger read `credited` when this was written.
 
 Both sides hold a package to four names of its directory `crates/<name>`: `src`,
-`tests`, `Cargo.toml` and `build.rs`, the places from which Cargo builds by
-default. The two agree in these names and in no more: the lane also refuses a
+`tests`, `Cargo.toml` and `build.rs`. Cargo builds from more: it also finds
+targets under `examples` and `benches`, which the four do not hold. The two agree in these names and in no more: the lane also refuses a
 file under `crates/` that nobody ignores, which `row` passes beside the four. An entry at or under one of them that Git
 does not track, an ignored one among them, keeps the lane from writing
 `commit.txt`, fails a lane with a record where it is present at a later check,
@@ -67,7 +67,8 @@ path. A startup file that puts a function in the place of one is outside this
 promise.
 
 Limit: a file that no commit holds still reaches a stored run unseen by other
-paths. They include the source of a target that a manifest places outside
+paths. They include what Cargo finds under `examples` and `benches`, which the
+`workspace` lane's `clippy --all-targets` builds, the source of a target that a manifest places outside
 `src` and `tests`, as `crates/kestrike/benches/end_to_end/` is, a file that a
 build script reads, a file that a tracked source includes and one that a test
 opens while it runs. Each side looks at the checkout at its checks, so a file that enters and

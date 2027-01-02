@@ -1,5 +1,6 @@
 # 2026-12-31. The tools library's check off Linux ends with seven warnings, each in a frozen file
 
+At the commit `70d94d9ae8fa`, which added this entry,
 `cargo check -p kestrike-tools --lib --target aarch64-apple-darwin` ends
 with no error and seven warnings: the five uses of the deprecated
 `libc::iconv` family in `crates/kestrike-tools/src/chaos_contract/locale.rs`,
@@ -10,8 +11,9 @@ count of the entry of 2026-12-15 on `writable_and_searchable` in
 [the decisions page](../DECISIONS.md), whose last sentence names six;
 its other statements stand.
 
-Three starts refuse on a system that is not Linux, each with one line on
-standard error. The word `exact-names` of `lane-read` exits 1 with
+Another commit can end that check otherwise, and where it ends in an error
+there is no binary to start. Three starts of a binary that was built refuse
+on a system that is not Linux, each with one line on standard error. The word `exact-names` of `lane-read` exits 1 with
 `lane-read: the word exact-names needs Linux`. The tools
 `clock-daemon-build` and `suffix_fixtures` exit 2 with
 `<tool>: error: the tool needs Linux`. Each needs a library module that

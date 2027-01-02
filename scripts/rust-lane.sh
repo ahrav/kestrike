@@ -843,8 +843,9 @@ unmounted() {
   done
 }
 
-# `package_inputs` holds the names of a package's directory that Cargo builds it from by default, as INPUTS of
-# crates/kestrike-tools/src/verify_receipts/row.rs does. A path there that Git does not track counts also where a rule
+# `package_inputs` holds four names of a package's directory that Cargo builds from, as INPUTS of
+# crates/kestrike-tools/src/verify_receipts/row.rs does. What Cargo finds under `examples` and `benches` is outside
+# them. A path there that Git does not track counts also where a rule
 # has Git ignore it: the build reads it and no commit holds it. The last listing asks for those paths by name, so it
 # walks no ordinary build cache beside them, and tells names apart by case, as the row command does. The status ahead
 # of it goes by the repository's own ignore rules and takes its own say of case. It names each untracked file, and of the
@@ -855,8 +856,9 @@ unmounted() {
 # directory has Git walk and list the whole directory, caches among it, so the lines are held to the four names.
 # The filter for them starts empty and is built without a change of `IFS`, which a startup file can hold readonly.
 # `localvar_inherit` would hand a local name the caller's own value and its case or integer attribute, so it goes off
-# ahead of them. An exported name stays exported, so the names of the three listings leave the environment, and no child
-# carries one. An older GNU `grep` takes options from `GREP_OPTIONS`, and a quiet one would print no line of a change,
+# ahead of them, and so does `allexport`, under which an assignment exports its name. An exported name stays exported,
+# so the names of the three listings leave the environment, and no child carries one. An older GNU `grep` takes options
+# from `GREP_OPTIONS`, and a quiet one would print no line of a change,
 # so the function hands it none. A path mode of Git can be a name reference, which `unset` would follow to an input of
 # the list, so each reference goes itself ahead of the values. Each caller reads the function in a subshell, which its
 # `exit` ends. A local name that the startup file holds readonly, a path mode of Git that keeps a reference or a value, a
@@ -865,6 +867,7 @@ unmounted() {
 # search path.
 commit_changes() {
   shopt -u localvar_inherit
+  set +a
   {
     local status marks others named entry name input asked=(crates) \
       && local -x LC_ALL=C GREP_OPTIONS= \
@@ -3297,13 +3300,19 @@ quint_cached() {
   return 1
 }
 
-quint_tools() {
-  local prefix=$1 apalache=$2 cache=${HOME-}/.cache/kestrike-quint differs lock=$1.lock locked=
-  local -a compared
-  # A search path splits at each colon, and a relative entry names another directory in a child that runs elsewhere,
-  # so under such a `HOME` the bare name could reach another `quint` or `node`.
+# A search path splits at each colon, and a relative entry names another directory in a child that runs elsewhere, so the
+# bare name could reach another `quint` or `node` under such a `HOME`.
+quint_home() {
   [[ ${HOME-} == /* && $HOME != *:* ]] \
     || fail "HOME is no absolute path without a colon, so the pinned Quint cannot be one entry of the lane's search path: ${HOME-}"
+}
+
+quint_tools() {
+  # `localvar_inherit` would hand `lock` a case attribute of the caller's name, and the lane would lock another file.
+  shopt -u localvar_inherit
+  local prefix=$1 apalache=$2 cache=${HOME-}/.cache/kestrike-quint differs lock=$1.lock locked=
+  local -a compared
+  quint_home
   [[ $prefix == "$cache"/* && ${prefix#"$cache"/} =~ ^[0-9a-f]{12}(-[0-9a-f]{12}){4}$ ]] \
     || fail "the Quint tool cache entry is not 12 lowercase hexadecimal digits of each declared digest under $cache: $prefix; the lane removes no other path"
   [[ $apalache =~ ^apalache-dist-[0-9A-Za-z][0-9A-Za-z._+-]*$ ]] \
@@ -4040,6 +4049,7 @@ case "${1:-}" in
     # The lane records its commit ahead of its first tool.
     commit_record
     QUINT_COMMIT=$LANE_COMMIT
+    quint_home
     QUINT_PREFIX=$(quint_prefix)
     QUINT_APALACHE=$(quint_apalache)
     step quinttools quint_tools "$QUINT_PREFIX" "$QUINT_APALACHE"

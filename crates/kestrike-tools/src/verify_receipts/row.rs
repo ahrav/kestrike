@@ -102,8 +102,9 @@ const MANIFEST: &str = "Cargo.toml";
 /// The census's declaration, which the admission's census reads by its path in the checkout.
 const CENSUS: &str = "verification/atomics/census.json";
 /// The directory of the packages whose sources the admission reads by their paths in the
-/// checkout, and the names in a package's directory that Cargo builds the package from by
-/// default: its sources, its integration tests, its manifest and its build script.
+/// checkout, and the four names in a package's directory that this command looks at: its
+/// sources, its integration tests, its manifest and its build script. What Cargo finds
+/// under `examples` and `benches` is outside them.
 /// `commit_changes` of the lane script holds the same four.
 const PACKAGES: &str = "crates";
 const INPUTS: [&str; 4] = ["src", "tests", "Cargo.toml", "build.rs"];
@@ -1368,10 +1369,10 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     for declared in six.into_iter().chain(further).chain(arm.declared()) {
         filed(declared, declared)?;
     }
-    // The files that a stored run was built from and that the admission reads by their paths
-    // in the checkout are the judged commit's alone: an entry among them that Git does not
-    // track ends the run ahead of the
-    // admission, with no receipt and no child of the lane.
+    // The admission reads files of the packages by their paths in this checkout. An entry at
+    // the four names of a package that Git does not track here ends the run ahead of the
+    // admission, with no receipt and no child of the lane. This look says nothing of the
+    // checkout that a stored run was built in.
     unnamed(top, environ)?;
     // A link is compared by its own text and never by what it leads to. A run from a clean
     // tree holds the judged commit's links to the commit where it makes its copy; a run on a

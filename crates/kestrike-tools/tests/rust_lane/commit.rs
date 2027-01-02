@@ -309,7 +309,8 @@ fn a_filter_of_the_listings_that_fails_is_no_clean_checkout() {
 
 /// An older GNU `grep` takes options from its caller's environment, and a quiet one prints no line that it finds. The
 /// stand-in does so too, and a changed file is named still. It notes a name of the function that reaches its environment:
-/// the listings reach no child, also where the caller exports their names.
+/// the listings reach no child, also where the caller exports their names and where its shell exports each name that an
+/// assignment sets.
 #[test]
 fn a_tracked_change_is_named_under_a_grep_that_takes_its_caller_s_options_and_no_child_gets_a_listing()
  {
@@ -345,7 +346,14 @@ fn a_tracked_change_is_named_under_a_grep_that_takes_its_caller_s_options_and_no
     let named = step.stdout.contains("git status shows  M tracked.txt");
     assert!(step.code == Some(1) && named, "{step:?}");
     assert_eq!(record(&root), None);
-    let listed = ["changed", "changed-later"].map(|name| lane.path(name).join("evidence/listed"));
+    let root = checkout(&lane, "changed-exporting");
+    let program = format!("{functions}set -a\n{change}commit_record\n");
+    let step = started(&lane, &root, &program, &variables[..2]);
+    let named = step.stderr.ends_with(": git status shows  M tracked.txt\n");
+    assert!(step.code == Some(0) && named, "{step:?}");
+    assert_eq!(record(&root), None);
+    let listed = ["changed", "changed-later", "changed-exporting"]
+        .map(|name| lane.path(name).join("evidence/listed"));
     assert!(
         listed.iter().all(|note| !note.exists()),
         "a child got a listing"
@@ -426,7 +434,8 @@ fn a_start_up_file_s_state_leaves_the_names_of_the_inputs_whole_or_ends_the_read
 }
 
 /// Each package holds a cache of 64 directories, one of them a package that left the tree, and the lane writes its
-/// record. Git says for each listing how many directories it visited, and no count reaches the cache's.
+/// record. The listings name each cache and nothing below one. A Git that says for each listing how many directories it
+/// visited says fewer than a cache holds. An older one says no number, and the case then rests on the names.
 #[test]
 fn no_listing_of_the_lane_s_commit_walks_a_build_cache() {
     const CACHE: u64 = 64;
@@ -446,9 +455,31 @@ fn no_listing_of_the_lane_s_commit_walks_a_build_cache() {
         "GIT_TRACE2_EVENT",
         traced.to_str().expect("the path is text"),
     )];
-    let step = started(&lane, &root, &program(":"), &events);
+    let (system, listings) = (shell_word(&which("git")), lane.path("listings"));
+    made(&lane.path("noting"));
+    let noted = shell_word(&listings);
+    executable(
+        &lane.path("noting/git"),
+        &format!(
+            "#!/bin/sh\n{system} \"$@\" > {noted}.one\ncode=$?\ncat {noted}.one >> {noted}\ncat {noted}.one\nexit $code\n"
+        ),
+    );
+    let noting = shell_word(&lane.path("noting"));
+    let program = format!("PATH={noting}:$PATH\n{}", program(":"));
+    let step = started(&lane, &root, &program, &events);
     assert_eq!((step.code, step.stderr.as_str()), (Some(0), ""), "{step:?}");
-    let events = fs::read_to_string(&traced).expect("the events are written");
+    let listed = fs::read_to_string(&listings).expect("the listings are noted");
+    for package in ["part", "gone"] {
+        let cache = format!("crates/{package}/target/");
+        let named: Vec<_> = listed
+            .lines()
+            .filter(|line| line.contains(&cache))
+            .collect();
+        let alone = format!("!! {cache}");
+        let walked = named.is_empty() || named.iter().any(|&line| line != alone);
+        assert!(!walked, "a listing walks the cache: {named:?}");
+    }
+    let events = fs::read_to_string(&traced).unwrap_or_default();
     let visited: Vec<u64> = events
         .lines()
         .filter_map(|line| {
@@ -460,10 +491,9 @@ fn no_listing_of_the_lane_s_commit_walks_a_build_cache() {
                 .ok()
         })
         .collect();
-    assert!(
-        !visited.is_empty(),
-        "Git counts the directories that a listing visits"
-    );
+    if visited.is_empty() {
+        eprintln!("this Git counts no directory that a listing visits");
+    }
     assert!(visited.iter().all(|&count| count < CACHE), "{visited:?}");
 }
 

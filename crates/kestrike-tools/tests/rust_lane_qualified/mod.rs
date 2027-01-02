@@ -310,19 +310,20 @@ fn a_qualified_lane_blocks_an_incomplete_search_that_prints_its_witness() {
 }
 
 /// Each row's `HOME` is spelled in a way that no entry of a search path can hold for every child. The
-/// lane refuses the spelling; no row lays a Quint tree under it.
+/// lane refuses the spelling ahead of its first read of a declaration, and no declaration stands here.
 #[test]
-fn the_long_run_lane_refuses_a_home_no_search_path_entry_can_hold_ahead_of_its_first_quint_run() {
+fn the_long_run_lane_refuses_a_home_no_search_path_entry_can_hold_ahead_of_its_first_quint_step() {
     for home in [Some("/ho:me"), Some("home"), Some(""), None] {
         let mut fixture = Fixture::new("long-run");
         fixture.home = home.map(Into::into);
+        std::fs::remove_file(fixture.lane.path("verification")).expect("the declarations go");
         let (step, _) = fixture.run(Output::Passing, 0);
         assert_eq!(step.code, Some(1), "{home:?}: {step:?}");
         let failure = fixture.lane.read("evidence/failure.txt");
         let refusal = "HOME is no absolute path without a colon";
         assert!(failure.starts_with(refusal), "{home:?}: {failure}");
         assert!(
-            !fixture.lane.path("evidence/quintversion.txt").exists(),
+            !fixture.lane.path("evidence/quinttools.txt").exists(),
             "{home:?}: {step:?}"
         );
     }

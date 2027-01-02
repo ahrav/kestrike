@@ -56,9 +56,10 @@ fn a_quint_with_no_copy_of_its_output_file_is_no_start_and_the_line_names_the_fi
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let code = answered(&top, &args, copied, [stream.as_fd(); 2]);
     let wanted = format!(
-        "quint-check compiled: {} did not start: {:?}: Too many open files (os error 24)\n",
+        "quint-check compiled: {} did not start: {:?}: {}\n",
         quint.display(),
-        made.join("suffixClosed/quint.txt")
+        made.join("suffixClosed/quint.txt"),
+        io::Error::from_raw_os_error(libc::EMFILE)
     );
     assert_eq!(
         (code, fs::read_to_string(&said).expect("the lines")),

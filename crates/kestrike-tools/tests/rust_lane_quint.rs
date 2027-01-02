@@ -1003,6 +1003,19 @@ fn a_quint_lane_compares_its_install_again_under_the_shared_lock() {
     assert!(failure.starts_with(&reason), "{failure}");
 }
 
+/// A startup file can have `local` take an attribute of its caller's name, one that turns a path to capitals among them.
+/// The lock stands beside its entry all the same, so this lane and one with no such file wait for the one lock.
+#[test]
+fn a_quint_lane_s_lock_keeps_its_name_under_an_attribute_of_a_start_up_file() {
+    let kept = cached(Some("none"), "none");
+    let state = kept.lane.path("state");
+    written(&state, "shopt -s localvar_inherit\ndeclare -u lock\n");
+    let state = state.to_str().expect("the path is text");
+    let (step, _) = kept.run_under("quinttools", &[("BASH_ENV", state)]);
+    assert_eq!(step.code, Some(0), "{}", shown(&step));
+    kept.standing();
+}
+
 /// A lane that cannot take its lock ends, also where the entry would pass: with no `flock` on its search path, with one
 /// that fails at once under the status 1, which is no wait that passed, and where the lock's name is a directory or a
 /// link. No lock is asked for at such a name. A link that leads to no file makes none there, and the file that

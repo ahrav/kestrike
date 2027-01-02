@@ -6437,8 +6437,8 @@ lists nothing. A link to a directory at the package's name or at `crates` is exi
 The lane checks the names that Git lists; `row` also refuses a warning of Git's listing and
 the three kinds, in its own checkout; neither refuses an ordinary directory for being empty. This check refuses no untracked
 entry elsewhere, so a file that no commit holds still reaches a stored run
-unseen by other paths, including the source of a target that a manifest places outside `src`
-and `tests`, a file that a build script reads, a file that a tracked source includes and one
+unseen by other paths, including what Cargo finds under `examples` and `benches`, the source of a
+target that a manifest places outside `src` and `tests`, a file that a build script reads, a file that a tracked source includes and one
 that a test opens while it runs. The judge of a lane that lists its models by their names
 in the checkout still does: a model under `tla/` on a row of the TLC lane,
 as that lane's paragraph below states, and a `.qnt` or `.py` entry directly
