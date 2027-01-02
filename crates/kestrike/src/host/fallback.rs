@@ -309,6 +309,9 @@ where
     if record.checkpoint.is_none() || !read.names_tenure(session) {
         return Fallback::Kept;
     }
+    // The equality leaves the store instance out, and none can differ here: outside the cases `fall_back` alone
+    // hands a verdict on, the one `ended_short` saved over a clone of this owner's stored read, and nothing
+    // writes that read between the owner's start-up and `take_named` above.
     let verdict = (decided.filter(|decided| decided.read == *read)).map(|decided| decided.verdict);
     #[cfg(test)]
     let reread = (planted() == Some(Plant::FreshRead))
