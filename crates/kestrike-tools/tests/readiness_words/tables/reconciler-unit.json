@@ -351,7 +351,7 @@
    "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"row": "Revision"}],
-   "equals": "117"
+   "equals": "118"
   },
   {
    "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
@@ -432,6 +432,13 @@
    "region": [{"section": "## Exit codes"}],
    "in": ["the core limit failed to set for another cause than a hard limit of zero (under that limit it is not set and the run goes on), the signal handlers failed to install"],
    "out": ["the core limit failed to set, the signal handlers failed to install"]
+  },
+  {
+   "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"step": "1", "field": "Deviation"}],
+   "in": ["Every other exit 1 is a failure ahead of the word, a first line of `sudo`'s own, which step 2's fourth read tells, or a start whose step for the file size signal's action failed or whose step for the core limit failed for another cause than a hard limit of zero, under which the start goes on and no exit 1 follows from the limit; an exit 126 is the CPU check, whose line step 2's read names."],
+   "out": ["a start that could not set the core limit or the file size signal's action"]
   },
   {
    "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",

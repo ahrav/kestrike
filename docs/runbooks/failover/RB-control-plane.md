@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 117 |
+| Revision | 118 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -128,7 +128,7 @@
   build declares, under the SHA-256 of the file the kernel started, which is the program's executable where it is started by its path, and in the form
   `kestrike-inspect format-set` prints its own, and, once the program's startup is done, exits 0, or 2 where it could not read its executable, with no
   set, where it could not write its set, and for a word behind `format-set`, with no set, except `--version` and
-  `-V`, which answer the version; where the startup's step for the core limit or for the file size signal's action fails, the program first writes that step's line to standard error, exits 1 once that write returns and prints no set, for this word as for every command. No step
+  `-V`, which answer the version; where the startup's step for the file size signal's action fails, or its step for the core limit fails for another cause than a hard limit of zero, the program first writes that step's line to standard error, exits 1 once that write returns and prints no set, for this word as for every command; under a hard limit of zero that the process may not raise, the limit stays zero and the startup goes on, with no line of it for this word. No step
   of this runbook runs it
   ([the reconciler guide](../../agents/reconciler.md#commands)).
 - A restarted service forgets its process memory: exposure clocks, dwells, the warm-up hold and the directory
@@ -380,7 +380,7 @@
     never from a refused file. Behind the line that step 2's read of `standard output: ` names, standard output
     refused the answer: it can hold the first bytes of the `tick`, and the run shows nothing of the seal. Every
     other exit 1 is a failure ahead of the word, a first line of `sudo`'s own, which step 2's fourth read tells, or
-    a start that could not set the core limit or the file size signal's action; an exit 126 is the CPU check, whose
+    a start whose step for the file size signal's action failed or whose step for the core limit failed for another cause than a hard limit of zero, under which the start goes on and no exit 1 follows from the limit; an exit 126 is the CPU check, whose
     line step 2's read names. Exit 2 is a refused command line or a refused
     `{config}`: read its capture by its label, as step 2 reads a `verdict` run's. Of a refused `{config}`, a
     first line under one of the labels `configuration file:`, `configuration field` and
