@@ -102,13 +102,17 @@ worktree as they were. A
 global pre-push hook answers for its own changes: the tracked hook runs it and
 returns its status. Edits lost in an agent session come from tooling outside
 the repository, such as a steering hook that refuses a whole shell command so
-that the edits and the `git add` before its `git commit` never run. Staged
-content that no commit holds stays in the object store after a later reset
-until `git gc` prunes it. `git fsck --lost-found` writes each dangling blob as
-a file, and the ID of each dangling tree, under `lost-found/other/` in
-`git rev-parse --git-common-dir`. A commit that a hook refused leaves such a
-tree, which holds the staged blobs: `git ls-tree -r <ID>` lists them by path and
-`git cat-file -p <blob ID>` prints one. A commit that Git itself refused leaves
-one where it failed behind the tree's write, as for an empty message or a missing
-address, and the staged blobs alone where it failed ahead of it, as at a standing
-`index.lock`, an unmerged path or a pathspec that matches nothing.
+that the edits and the `git add` before its `git commit` never run.
+
+Behind a refused commit look at the index first, which still holds the change.
+Staged content that no commit holds stays in the object store after a later
+reset until `git gc` prunes it. `git fsck --lost-found` then writes each dangling
+blob as a file, and the ID of each dangling commit or tree, below `lost-found/`
+in `git rev-parse --git-common-dir`. A commit that a hook refused has written the
+tree of the staged files. One that Git itself refused has done so where it failed
+behind that write, as for an empty message or a missing address, and not where it
+failed ahead of it, as at a standing `index.lock`, an unmerged path or a pathspec
+that matches nothing. Neither promises an entry there: a tree that an earlier
+commit holds too does not dangle, and a commit that failed at its branch's own
+lock dangles itself and holds its tree. `git ls-tree -r <ID>` lists the blobs of
+such a commit or tree by path, and `git cat-file -p <blob ID>` prints one.

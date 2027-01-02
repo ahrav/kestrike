@@ -299,9 +299,14 @@ found them all while the list was shorter than the objects at rest, where a volu
 that goes by the marks alone missed some of them. A list as long as the volume's
 objects missed under both. On `nvme` or `ebs`, frequent hits on a much older
 resident, roughly one hit in a thousand, can leave the hand choosing victims,
-so some gets of the newest keys can miss. In the simulated workload, replacing
-that key before each filling prevented those misses. Serving it from a
-valid client copy also removes those hits from the owner's sample.
+so some gets of the newest keys can miss. That ratio is the approximate one of
+the two steps of the age once the volume is past its start, and no measured
+bound. The workload of
+`in_this_pool_one_old_key_read_every_256_gets_costs_newest_hits_and_refreshing_it_from_the_start_avoids_them`
+reads its old key more often. Some gets of its newest keys miss, and none does
+where that key is replaced from the start on, each time ahead of a whole round of
+the pool's objects. It counts hits and misses and checks no byte. Serving the old
+key from a valid client copy also removes those hits from the owner's sample.
 
 How long a list the volume keeps hangs on its size, since the count of the
 objects at rest moves with their sizes: the list and a 64th of it have to stay
@@ -647,8 +652,9 @@ of its read of its role, and a tenure keeps it from pass to pass: the copy in
 chunks of 65,536 bytes, which hold 744 entries each and take 24 bytes of a
 list, and 88 bytes an entry for the side list. The headroom and the allowance
 charge these bytes already, so no budget and no largest `keys_max` moves with
-them. The copy and side list are at their largest from the start, on a waiting
-standby as well. The figures below are for those two allocations alone.
+them. Where each reservation at the start succeeds, the copy and the side list
+are at their largest from the start, on a waiting standby as well. The figures
+below are those of the two, and not of the process.
 What moves is the memory in use, which stands at its most from the
 start, on a waiting standby as well: 232,848 bytes at 1,024 keys,
 177,391,280 at 1,000,000 and 320,189,320 at 1,817,671, of which the copy
@@ -1465,9 +1471,10 @@ operations. This volume's 64,000 operations are 4 for each 262,144 of its
 and a read holds 3 commands ahead of its first: the record of the largest
 object leaves in four commands at once, and a record of
 65,536 bytes or fewer in one. With 48 bytes of metadata, a body of up to 65,344
-bytes fits one read there, and a body of 65,536 needs two. A volume of 32,000
-operations and the same
-bytes reads it in two commands of 131,072 bytes. A volume of 16,000
+bytes fits one read there, and a body of 65,536 needs two. Of those two the
+second carries the last 196 record bytes, rounded up to a device block for I/O.
+A volume of 32,000 operations and the same bytes reads the record of the largest
+object in two commands of 131,072 bytes. A volume of 16,000
 operations and 4,000,000,000 bytes has 1.05 operations for each 262,144
 bytes and reads it in one command, as an owner with no stated rate does. The
 table's shares, the gets and the puts are those of whole buffers at each
@@ -2951,8 +2958,9 @@ every reach:
   and of 64 in the smallest region. A start reads those blocks beside
   its replay: 2,048 blocks are 8,388,608 bytes, read at the device's
   pace, and in 42 ms under a part of 200 MB a second where owners divide a
-  drive. Where they hold no record, the start reads them once more behind its
-  replay. A step that certifies raises the reserved end to the plan's step past
+  drive. Where they are an open tail that can be read and is included in the
+  replay, the start reads once more behind its replay the windows of its first
+  reading that cover that tail. A step that certifies raises the reserved end to the plan's step past
   the head of its sample, 2,048 blocks, or 256 and 64 in the smaller regions,
   where four such steps and four margins of half a step lie between that head
   and the capacity. A start behind a crash or a clean stop reads at most the
@@ -3848,9 +3856,11 @@ write of its key's page, and one store call carries 16 of the pages that hold
 a waiting purge. While a store call brings 16 keys or fewer, up to 1,600
 purges a second at a call of 10 ms and 800 at one of 20 ms, the page count
 costs a purge nothing. After a successful batch the owner makes the raised page
-watermarks durable together in the state directory before answering the purges,
-so the rate is 16 over the time of the two together. The two figures are then
-the most, at a write that takes no time.
+watermarks durable together in the state directory before answering the purges.
+A full batch of pages alone with one purge for each page serves 16 purges in the
+time of the store call and that durable update together. In general it is the
+number of purges that the batch acknowledges. The two figures are those of such
+a full batch, at an update that takes no time.
 Above that rate the pages that wait grow with `B`, up
 to the round of `B / 16` store calls that [a purge the owner
 declines](agents/hosted-client.md#a-purge-the-owner-declines) states, 27 calls

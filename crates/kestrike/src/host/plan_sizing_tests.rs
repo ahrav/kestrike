@@ -4671,7 +4671,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     page.states(&format!(
         "After a successful batch the owner makes the raised page watermarks durable together in the state directory \
-         before answering the purges, so the rate is {AT_ONCE} over the time of the two together.",
+         before answering the purges. A full batch of pages alone with one purge for each page serves {AT_ONCE} purges \
+         in the time of the store call and that durable update together. In general it is the number of purges that the \
+         batch acknowledges.",
     ));
     let rounds = [430_usize, 2_400].map(|pages| pages.div_ceil(AT_ONCE));
     page.states(&format!(
@@ -5685,6 +5687,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
             "With 48 bytes of metadata, a body of up to {} bytes fits one read there, and a body of {} needs two.",
             grouped(most),
             grouped(part)
+        ));
+        page.states(&format!(
+            "Of those two the second carries the last {} record bytes, rounded up to a device block for I/O.",
+            grouped(record(part) - part)
         ));
         page.states(&format!(
         "| `ebs` with no rate stated, or under 2 stated operations for each {whole} stated bytes | 1 | 1 | \
