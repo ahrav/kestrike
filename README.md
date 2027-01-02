@@ -18,6 +18,7 @@ Kestrike is a hardware-oriented cache that stores objects on a block device.
 | call the cache from a C service | the header [crates/kestrike-c/include/kestrike.h](crates/kestrike-c/include/kestrike.h), which states the calls, and [docs/agents/c-interface.md](docs/agents/c-interface.md), which states what else a caller relies on |
 | write the contract of a deploy controller, or build one | [docs/agents/deploy-controller.md](docs/agents/deploy-controller.md), which states what a controller has to show and the rules that the rollout runbooks hold for it |
 | say how many owners, volumes and hosts a workload needs | [docs/sizing.md](docs/sizing.md), which states what one owner holds, what each owner and standby takes and what a zone cannot do |
+| know what is known to fail today, before you run anything | [docs/known-failures.md](docs/known-failures.md), which says who must not run what |
 
 The comment at the head of each program's source file states what the program
 takes. `crates/kestrike/src/bin/` holds the files of `kestrike-bind`,

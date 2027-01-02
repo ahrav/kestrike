@@ -58,6 +58,10 @@
  * waits. The owner holds one request at a time: a case runs the service's
  * threaded step with one thread. The first peer's client holds the first
  * session: one activation, boot 1 of the owner boot nonce, tenure 1.8.
+ * Each tenure the owner's rows hold is one that a READY can name, since the
+ * hosted program's `check requests` reads no other: an activated epoch is
+ * even, so an act that moves the epoch raises it by two, and the first epoch
+ * of a generation is 2.
  * A case writes the words of one act or more into the acts' file between two
  * request lines; the stand-in reads the file where the next step first reads
  * the clock, removes it and takes the acts, and a word that is none ends the
@@ -65,14 +69,14 @@
  *
  * - `restart`: the owner at the serving endpoint was started again and kept
  *   its objects. Its row holds a new session, one activation more, the next
- *   boot of its nonce and the next epoch of its tenure, and the next request
- *   meets the owner that is gone: a put ends unknown and a get failed.
+ *   boot of its nonce and the next even epoch of its tenure, and the next
+ *   request meets the owner that is gone: a put ends unknown and a get failed.
  * - `takeover`: the other endpoint of a start of two peers took the shard
  *   over and holds no object. Its row holds a session at the next generation
- *   of the tenure, epoch 1, the former owner's row holds none, and the next
+ *   of the tenure, epoch 2, the former owner's row holds none, and the next
  *   request meets the owner that is gone, as behind a restart.
  * - `reopened`: the serving endpoint's session is activated anew under its
- *   boot nonce at the next epoch of its tenure, and the owner serves on.
+ *   boot nonce at the next even epoch of its tenure, and the owner serves on.
  * - `spent`: the serving endpoint's row holds no session from here on, as
  *   one whose send sequence was spent, and the owner serves on.
  * - `cold`: the owner at the serving endpoint keeps none of the objects it
@@ -331,19 +335,19 @@ static void owner_acted(void)
 
 		if (strcmp(word, "restart") == 0) {
 			owner_session(owner.serving, (uint8_t)(boot + 1), row->tenure_generation,
-				      row->tenure_epoch + 1);
+				      row->tenure_epoch + 2);
 			owner.gone = 1;
 		} else if (strcmp(word, "takeover") == 0) {
 			uint64_t generation = row->tenure_generation + 1;
 
 			owner_unsessioned(owner.serving, KESTRIKE_SESSION_FAILED);
 			owner.serving = 1 - owner.serving;
-			owner_session(owner.serving, 1, generation, 1);
+			owner_session(owner.serving, 1, generation, 2);
 			owner.objects = 0;
 			owner.gone = 1;
 		} else if (strcmp(word, "reopened") == 0) {
 			owner_session(owner.serving, boot, row->tenure_generation,
-				      row->tenure_epoch + 1);
+				      row->tenure_epoch + 2);
 		} else if (strcmp(word, "spent") == 0) {
 			owner_unsessioned(owner.serving, KESTRIKE_SESSION_ACTIVE);
 		} else if (strcmp(word, "cold") == 0) {
@@ -750,7 +754,7 @@ int32_t kestrike_lent_put(kestrike_handle_token handle,
 		}
 		if (ending == KESTRIKE_OUTCOME_OWNER_UNAVAILABLE)
 			owner_session(owner.serving, boot, row->tenure_generation,
-				      row->tenure_epoch + 1);
+				      row->tenure_epoch + 2);
 	} else {
 		if (at == OWNER_OBJECTS)
 			abort();
@@ -768,7 +772,7 @@ int32_t kestrike_lent_put(kestrike_handle_token handle,
 		if (owner.moving) {
 			owner.moving--;
 			owner_session(owner.serving, boot, row->tenure_generation,
-				      row->tenure_epoch + 1);
+				      row->tenure_epoch + 2);
 		}
 	}
 	return KESTRIKE_OK;

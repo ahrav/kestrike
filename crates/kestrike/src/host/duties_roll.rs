@@ -410,6 +410,34 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         })
     }
 
+    /// Holds the limits that a complete view read of the standby to the owner's own, and leaves the owner a word for
+    /// its record where the answer changed: the standby cannot hold the owner's set, by another limit or another value
+    /// than the last one named, or the host last named short can, whichever host a view compared in between. One such
+    /// host is kept: a second host named short takes the first one's place, and a view in which the first can hold the
+    /// set again then leaves no word. A view that read no stated limits, not both records, the record of another tenure
+    /// or a volume record stamped for another shard does not call this, which keeps the last answer. The word decides
+    /// nothing.
+    pub(super) fn judge_standby<'a, D: Disk, T: Datagrams<'a>>(
+        &mut self,
+        owner: &mut Owner<'_, 'a, '_, P, D, T>,
+        (host, stated): (Host, StatedLimits),
+    ) {
+        let Some(own) = own_limits(owner) else {
+            return;
+        };
+        let word = (host, stated.lacks(&own));
+        let last = self.standby_word.replace(word);
+        let says = if word.1.is_some() {
+            self.standby_short = Some(host);
+            last != Some(word)
+        } else {
+            self.standby_short.take_if(|short| *short == host).is_some()
+        };
+        if says {
+            owner.note_standby_word(word);
+        }
+    }
+
     pub(super) fn kept_place_roll<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &Owner<'_, 'a, '_, P, D, T>,

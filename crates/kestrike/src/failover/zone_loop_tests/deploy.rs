@@ -17,6 +17,11 @@ pub(crate) fn planted(plant: Plant) -> bool {
     PLANTED.with(Cell::get) == Some(plant)
 }
 
+/// Whether a plant of the deploy phase is set on the calling thread, whichever [`Plant`] it is.
+pub(crate) fn armed() -> bool {
+    PLANTED.with(Cell::get).is_some()
+}
+
 pub(crate) fn with_plant<T>(plant: Plant, f: impl FnOnce() -> T) -> T {
     PLANTED.with(|cell| cell.set(Some(plant)));
     let out = f();

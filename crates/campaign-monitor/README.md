@@ -13,6 +13,9 @@ export PATH="$PWD/target/release:$PATH"   # cargo build installs nothing
 The first package builds `campaign`, the program the monitor calls to read
 a state directory (`--state`); reading a supplied snapshot (`--file`) needs
 the monitor alone, `cargo build --locked --release -p campaign-monitor`.
+With `--ssh HOST` the monitor runs `campaign` on that host, so the machine
+that runs the monitor needs the monitor alone there too, and `campaign` has
+to stand on the host that holds the directory.
 
 ## Start watching
 
