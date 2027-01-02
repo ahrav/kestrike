@@ -181,11 +181,13 @@ forms one line there and hands it to a thread of the run's own, the writer
 `crates/kestrike-tools/src/tools/measure_drive/driver.rs`), which writes it
 to a duplicate of standard error. A run with no writer, which a tape of
 fewer fills or a refused duplicate or thread leaves, forms each due line
-and writes none. So a standard error that takes no byte holds that writer
-and never the load: the driver's next ask reads a signal in that state, and
-the run stops there. It flushes its samples file, makes one wait for the
-writer under the driver's timeout `PROGRESS_END` and returns then, so one
-bounded wait stands ahead of the program's stop of its client. Reason: the
+and writes none. So a standard error that takes no byte holds that writer,
+where a write to it blocks, and never the load: the driver's next ask reads
+a signal in that state, and the run stops there. It flushes its samples
+file where the stopped phase's opening line and rows were written, and in
+either case makes one wait for the writer under the driver's timeout
+`PROGRESS_END` and returns then, so one bounded wait stands ahead of the
+program's stop of its client. Reason: the
 sentence was written for a driver whose loading thread wrote the line, and
 the driver handed the line to its writer before this entry landed. One
 case holds the driver to this,
