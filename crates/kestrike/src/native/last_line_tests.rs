@@ -67,13 +67,31 @@ fn a_reason_longer_than_the_room_keeps_the_tag_the_act_and_the_line_feed() {
 }
 
 /// A reason in parts is cut in the part that passes the room's end, and no part behind the cut is
-/// written: a later, shorter part does not follow a part that was cut.
+/// written: a later, shorter part does not follow a part that was cut. That holds where the cut left room
+/// as well: a part of 27 bytes whose last character takes two is cut to 25, and the part of one byte behind
+/// it, which the 26th byte of the room would hold, is not written.
+///
+/// The case rejects a line that goes on with its next part behind a cut, which would join the head of one
+/// part to a later one.
 #[test]
 fn a_reason_in_parts_ends_at_its_cut() {
     let first = "a".repeat(20);
     both_streams_get(&[&first, "; ", "cccccccccc"], &format!("{first}; cccc"));
     let long = "a".repeat(30);
     both_streams_get(&[&long, "; ", "c"], &"a".repeat(26));
+    let odd = format!("a{}", "é".repeat(13));
+    both_streams_get(&[&odd, "c"], &format!("a{}", "é".repeat(12)));
+}
+
+/// A line break inside a reason is written as a space, in whichever part it stands, so the line holds one
+/// line feed, its last byte, and its act stands on the line of its reason. A line feed and a carriage return
+/// each take one space.
+///
+/// The case rejects a line that writes its reason's bytes as they come: a reader of lines then finds the
+/// act on a line with no head and no tag.
+#[test]
+fn a_line_break_inside_a_reason_is_written_as_a_space() {
+    both_streams_get(&["stop\nfailed", "\r\n", "twice\n"], "stop failed  twice ");
 }
 
 /// A reason that leaves room is followed by the act at once, and the line ends at its line feed.
