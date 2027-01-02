@@ -35,12 +35,9 @@
  * a port's recovery; the log of the environment's initialization at the
  * start is kept, and no line of it is written) and from the thread of a
  * call that panics (the panic's report, ahead of the guard's return). NOT
- * KEPT on this input: a start whose environment's initialization fails
- * behind one line of the native libraries' log, which the start captured,
- * over a network function that reads its memory space on and its bus
- * mastering off. The start writes that line to the process's error stream
- * ahead of its return of KESTRIKE_START_STAGE_ENVIRONMENT. Shown by the case
- * native::hosted::boundary::calls_tests::a_start_refused_at_its_environment_has_put_the_kept_native_log_on_the_error_stream_at_its_return.
+ * KEPT on the input that
+ * native::hosted::boundary::calls_tests::a_start_refused_at_its_environment_has_put_the_kept_native_log_on_the_error_stream_at_its_return
+ * plays, which runs no port's recovery and no call that panics.
  * The library writes to the process's error stream from a
  * thread of its own (the native libraries' log lines, which it takes from a
  * bounded queue, the native log of the port driver's re-initialization, in

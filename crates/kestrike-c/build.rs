@@ -11,16 +11,12 @@
 //! place. The name holds no generation: one joins it with the first change
 //! of the ABI under which a program linked against the earlier library
 //! cannot run, and the `load` target's case, which reads the name back,
-//! moves with the link word. NOT KEPT on this input: a program built against
-//! the header of the version before the library's own, whose start states
-//! that version beside the library's own record size. Its start returns
-//! `KESTRIKE_START_CONFIG_RECORD`, with no start called and nothing written,
-//! and the soname of the library it loads is the file's name, with no
-//! generation. Shown by the cases
+//! moves with the link word. NOT KEPT on the input that
 //! `native::hosted::boundary::calls_tests::a_start_at_another_size_or_version_reads_the_head_words_alone_and_writes_nothing`
 //! and
 //! `library::the_shipped_library_loads_both_ways_answers_its_version_and_holds_every_constructor`
-//! of `crates/kestrike-c/tests/load.rs`.
+//! of `crates/kestrike-c/tests/load.rs` play, neither of which runs a
+//! program linked against an earlier library.
 //! The name holds no generation, and a change of the ABI version
 //! joins none to it: a program built against a header of another version
 //! loads the library, and its start is refused at its record's head words

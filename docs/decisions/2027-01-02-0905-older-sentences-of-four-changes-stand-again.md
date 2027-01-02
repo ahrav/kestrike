@@ -1,4 +1,4 @@
-# 2027-01-02. The older sentences of four landed changes stand again, each with a notice of one input on which the code does not keep it
+# 2027-01-02. The older sentences of four landed changes stand again, each with a notice that names the case on which the code does not keep it
 
 The ruling was made in place of the repository's owner. Four changes that
 landed between 24 and 31 December 2026 each put a sentence that promises
@@ -13,12 +13,13 @@ sentences, their notices and the newer sentences of its text.
 
 ## The form of a notice
 
-A notice holds four things and no fifth: the words `NOT KEPT`; one whole
-input, with each member that decides the outcome; what the code of this
-tree does on that input; and the full name of the case that shows it. A
+A notice points to its case and describes nothing: `NOT KEPT` on the
+input that the case of the full name it gives plays. Where the case shows
+less than the older sentence speaks of, one clause behind it says what
+the case does not run, and nothing else. The case holds the input and its
+end, and a description beside it can say more than the case does. A
 notice gives no leave. The older sentence is the promise, and the notice
-tells a reader one input on which a run of the named case shows the code
-doing otherwise. It says nothing of any other input, and it withdraws,
+tells a reader where a run shows the code doing otherwise. It withdraws,
 limits and explains no word of the older sentence. The newer sentence
 behind a notice stays as it stood. Where it says less than the older
 sentence, the older sentence binds: the newer one states what the code
@@ -28,7 +29,7 @@ does and grants nothing that the older one forbids.
 
 1. The takes of a deadline's collection of the soak. Eleven sentences, in
    three files: the help text `crates/kestrike/help/kestrike-soak.txt`;
-   `docs/runbooks/failover/RB-bind-volume.md`, whose revision is 193 with
+   `docs/runbooks/failover/RB-bind-volume.md`, whose revision is 194 with
    this change; and the doc comments of `Soak::collect_ready` and
    `Soak::take` in `crates/kestrike/src/soak/mod.rs`. Four clauses of a
    decision entry belong to the same matter and stand under the next
@@ -45,39 +46,45 @@ does and grants nothing that the older one forbids.
    join. One sentence of a decision entry, which stands under its own
    heading below and in no other file.
 
-## The two notices of the soak's takes
+## The notices of the soak's takes
 
 Eight of the eleven sentences, and three of the four clauses, say that no
 take releases a submission, or that no take releases the second read that
-a take can write. Their notice:
+a take can write. Their notice opens:
 
-> NOT KEPT on this input: the simulated disk behind the driver of the case
-> named below, which leaves no submit unrung and hands over one completion
-> a pick;
-> three reads of one command each, the first's completion posted, the
-> next's posted with its bytes corrupted, the last's command held at the
-> device; the poll at the last of their deadlines; and the device
-> finishing what it has at the soak's next reading of its clock behind the
-> first take. The first take fails the corrupted read at its check and
-> writes that read's second read, the device ends that command at that
-> reading, and the second take applies its terminal. Shown by the case
-> `soak::monitor_tests::a_take_s_second_read_ends_within_the_takes_on_a_driver_that_does_not_defer_and_spends_the_further_take`.
+> NOT KEPT on the input that
+> `soak::monitor_tests::a_take_s_second_read_ends_within_the_takes_on_a_driver_that_does_not_defer_and_spends_the_further_take`
+> plays
 
 Three of the eleven sentences, and the fourth clause, say that a read
-whose command the collection's poll wrote ends `Stalled`. Their notice:
+whose command the collection's poll wrote ends `Stalled`. Their notice
+opens:
 
-> NOT KEPT on this input: the simulated disk behind the driver of the case
-> named below, which leaves no submit unrung and hands over one completion
-> a pick; a
-> read of two commands whose first command's completion is posted, a read
-> of one command posted behind it, and a third read whose command the
-> device holds; the poll at the first read's deadline; and the device
-> finishing what it has at the soak's next reading of its clock behind the
-> first take. The poll takes the first buffer and writes the read's second
-> command, the device ends that command at that reading, and a take takes
-> its completion and credits the read, which does not end `Stalled`. Shown
-> by the case
-> `soak::monitor_tests::a_command_the_poll_at_a_deadline_writes_ends_within_the_takes_on_a_driver_that_does_not_defer_and_a_take_credits_its_read`.
+> NOT KEPT on the input that
+> `soak::monitor_tests::a_command_the_poll_at_a_deadline_writes_ends_within_the_takes_on_a_driver_that_does_not_defer_and_a_take_credits_its_read`
+> plays
+
+Where the case shows less than its older sentence speaks of, one clause
+behind "plays" says what the case does not run, and the notice ends
+there:
+
+- behind the sentence that opens "The takes release no submission", in
+  the help and the runbook: "which gives no read its next command,
+  advances no fill and has no command that its poll wrote";
+- behind "No take releases it: it waits, written, for the next whole
+  poll", in the help, the runbook and the doc of `Soak::take`, and behind
+  the sentence on the second read and the bound in the doc of
+  `Soak::collect_ready`: "which runs no read that the device failed or
+  cut short";
+- behind the sentence of `Soak::collect_ready` that opens "Otherwise the
+  soak takes": "which has no command that its poll wrote";
+- behind the first sentence of the doc of `Soak::take`: no clause;
+- behind the sentence on a record that takes two commands, in the help
+  and the runbook: "which runs no read whose second command waited for
+  the soak to give it and none that waited for a free command";
+- behind the sentence on the reads that end Stalled, in the doc of
+  `Soak::collect_ready`: "which runs none of the sentence's other reads
+  and cancels no read at its close".
 
 The second case is new with this change and stands beside the first in
 `crates/kestrike/src/soak/monitor_tests.rs`. It rejects a soak that
@@ -96,26 +103,31 @@ entry, and each item of that file stays behind the notice of its clause.
 
 1. "The takes release no submission: until it has judged, the soak itself
    submits no command, grants no read its next command and advances no
-   fill." The first notice above stands behind it. The first item of the
-   file of 2026-12-31 had replaced it.
+   fill." The notice of the first case stands behind it, with the clause
+   "which grants no read its next command and advances no fill". The
+   first item of the file of 2026-12-31 had replaced it.
 2. "The one kind of command a take can write is the volume's second read
    of a read that failed its check or, on the kinds `nvme` and `hdd`, that
-   the device failed or cut short, and no take releases it." The first
-   notice above stands behind it. The second item of the file of
+   the device failed or cut short, and no take releases it." The notice of
+   the first case stands behind it, with the clause "which runs no read
+   that the device failed or cut short". The second item of the file of
    2026-12-31 had replaced it.
 3. "The bound counts terminals and no entries of the device's queue: no
    take releases the second read that a take can write, so no slot yields
    a second terminal within the takes, and the one further take leaves
-   room for a single take that ends no command." The first notice above
-   stands behind it. The third item of the file of 2026-12-31 had replaced
-   it.
+   room for a single take that ends no command." The notice of the first
+   case stands behind it, with the clause "which runs no read that the
+   device failed or cut short". The third item of the file of 2026-12-31
+   had replaced it.
 4. "The judgment reads the clock behind the last take: a read that then
    stands with no verdict and is due ends `Stalled`, one that crossed its
    deadline while the soak took, one whose next command waited for a
    grant, one that waited for a command slot and one whose command the
    poll wrote among them, and the close then cancels every read the ledger
-   still holds." The second notice above stands behind it. The fourth item
-   of the file of 2026-12-31 had replaced it.
+   still holds." The notice of the second case stands behind it, with the
+   clause "which runs none of the sentence's other reads and cancels no
+   read at its close". The fourth item of the file of 2026-12-31 had
+   replaced it.
 
 ## The sentence of the entry of 2026-12-21 on the crash of an absent declaration
 
@@ -135,38 +147,27 @@ an upload that does not list the directory, over a catalog with no Quint
 record; with a shape-valid Quint record the lookup gives that crash
 first."
 
-> NOT KEPT on this input: a checkout with no declaration file, a catalog
-> whose list of records is empty, and a workflow whose `evidence-quint`
-> upload lists `receipt.json` alone. The check of the saved join returns
-> no id and no fault. Shown by the case
+> NOT KEPT on the input that
 > `verify_receipts::admit::tests::an_absent_declaration_is_no_fault_where_no_shape_valid_quint_record_asks_for_it`
-> of `crates/kestrike-tools`.
+> of `crates/kestrike-tools` plays, which runs no lookup of the catalog.
 
 ## The notices of the C interface
 
 The sentence on the log of the environment's initialization, in the header
 and in the guide:
 
-> NOT KEPT on this input: a start whose environment's initialization fails
-> behind one line of the native libraries' log, which the start captured,
-> over a network function that reads its memory space on and its bus
-> mastering off. The start writes that line to the process's error stream
-> ahead of its return of `KESTRIKE_START_STAGE_ENVIRONMENT`. Shown by the
-> case
-> `native::hosted::boundary::calls_tests::a_start_refused_at_its_environment_has_put_the_kept_native_log_on_the_error_stream_at_its_return`.
+> NOT KEPT on the input that
+> `native::hosted::boundary::calls_tests::a_start_refused_at_its_environment_has_put_the_kept_native_log_on_the_error_stream_at_its_return`
+> plays, which runs no port's recovery and no call that panics.
 
 The sentences on the library's name, in the build script and in the guide:
 
-> NOT KEPT on this input: a program built against the header of the
-> version before the library's own, whose start states that version beside
-> the library's own record size. Its start returns
-> `KESTRIKE_START_CONFIG_RECORD`, with no start called and nothing written,
-> and the soname of the library it loads is the file's name, with no
-> generation. Shown by the cases
+> NOT KEPT on the input that
 > `native::hosted::boundary::calls_tests::a_start_at_another_size_or_version_reads_the_head_words_alone_and_writes_nothing`
 > and
 > `library::the_shipped_library_loads_both_ways_answers_its_version_and_holds_every_constructor`
-> of `crates/kestrike-c/tests/load.rs`.
+> of `crates/kestrike-c/tests/load.rs` play, neither of which runs a
+> program linked against an earlier library.
 
 The road that keeps the older rule of the name stays open: a name with a
 generation needs a second name that an installer lays, and no step of this

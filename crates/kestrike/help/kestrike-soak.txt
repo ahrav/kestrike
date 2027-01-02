@@ -540,18 +540,10 @@ what is verifiable of each read it took. The takes release no submission:
 until it has judged, the soak gives no read its next command and advances
 no fill, and a take reaps the device's completions through a pick that
 leaves each command written and not yet released to the device as it
-stands, one the poll wrote among them. NOT KEPT on this input: the
-simulated disk behind the driver of the case named below, which leaves no
-submit unrung and hands over one completion a pick; three reads of one
-command each, the
-first's completion posted, the next's posted with its bytes corrupted,
-the last's command held at the device; the poll at the last of their
-deadlines; and the device finishing what it has at the soak's next
-reading of its clock behind the first take. The first take fails the
-corrupted read at its check and writes that read's second read, the
-device ends that command at that reading, and the second take applies its
-terminal. Shown by the case
-`soak::monitor_tests::a_take_s_second_read_ends_within_the_takes_on_a_driver_that_does_not_defer_and_spends_the_further_take`.
+stands, one the poll wrote among them. NOT KEPT on the input that
+`soak::monitor_tests::a_take_s_second_read_ends_within_the_takes_on_a_driver_that_does_not_defer_and_spends_the_further_take`
+plays, which gives no read its next command, advances no fill and has no
+command that its poll wrote.
 The takes release no submission
 that waits: until it has judged, the soak gives no read its next command
 and advances no fill, and a take reaps the device's completions through a
@@ -560,18 +552,10 @@ released to the device unreleased, one the poll wrote among them. A take
 can write one kind of command: the second read of a read that failed its
 check or, on the kinds `nvme` and `hdd`, that the device failed or cut
 short. No take releases
-it: it waits, written, for the next whole poll. NOT KEPT on this input:
-the simulated disk behind the driver of the case named below, which
-leaves no submit unrung and hands over one completion a pick; three reads
-of one command
-each, the first's completion posted, the next's posted with its bytes
-corrupted, the last's command held at the device; the poll at the last of
-their deadlines; and the device finishing what it has at the soak's next
-reading of its clock behind the first take. The first take fails the
-corrupted read at its check and writes that read's second read, the
-device ends that command at that reading, and the second take applies its
-terminal. Shown by the case
-`soak::monitor_tests::a_take_s_second_read_ends_within_the_takes_on_a_driver_that_does_not_defer_and_spends_the_further_take`.
+it: it waits, written, for the next whole poll. NOT KEPT on the input
+that
+`soak::monitor_tests::a_take_s_second_read_ends_within_the_takes_on_a_driver_that_does_not_defer_and_spends_the_further_take`
+plays, which runs no read that the device failed or cut short.
 The shipped driver defers each command it accepts. On the kinds
 `ebs` and `hdd` its submit writes the read to its queue, whose submission
 doorbell the driver's next ordinary poll of that queue rings. On kind
@@ -606,18 +590,10 @@ then has no verdict and has reached its 30 seconds fails the run
 `Stalled`. A record that takes two commands ends `Stalled` there where
 its second command still waited for the soak to give it, and so do a read
 that waited for a free command and a read whose command the poll wrote,
-which no take released. NOT KEPT on this input: the simulated disk behind
-the driver of the case named below, which leaves no submit unrung and
-hands over one completion a pick; a read of two commands whose first
-command's
-completion is posted, a read of one command posted behind it, and a third
-read whose command the device holds; the poll at the first read's
-deadline; and the device finishing what it has at the soak's next reading
-of its clock behind the first take. The poll takes the first buffer and
-writes the read's second command, the device ends that command at that
-reading, and a take takes its completion and credits the read, which does
-not end `Stalled`. Shown by the case
-`soak::monitor_tests::a_command_the_poll_at_a_deadline_writes_ends_within_the_takes_on_a_driver_that_does_not_defer_and_a_take_credits_its_read`.
+which no take released. NOT KEPT on the input that
+`soak::monitor_tests::a_command_the_poll_at_a_deadline_writes_ends_within_the_takes_on_a_driver_that_does_not_defer_and_a_take_credits_its_read`
+plays, which runs no read whose second command waited for the soak to
+give it and none that waited for a free command.
 A record that takes two commands ends `Stalled` there where
 its second command still waited for the soak to give it, and so do a read
 that waited for a free command and a read whose command the poll wrote

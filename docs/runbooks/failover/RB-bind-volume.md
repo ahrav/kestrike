@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 193 |
+| Revision | 194 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and beside the stop that follows no other part of this runbook serves that bind. A custody notice that an owner printed behind a refused attach takes step 4's stop under each kind, `ebs`, `nvme` and `hdd`: leave the process and the bind as they are, run no release and escalate to `{escalation_owner}` with the owner's lines. Under `nvme` and `hdd` step 4 gives that stop alone, and no bind and no release of this runbook. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for each it holds reads and an escalation, and it runs no bind and no release. |
@@ -3200,29 +3200,18 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   completions the device hands over, of any command, and checks what is verifiable of each read it took. The
   takes release no submission: until it has judged, the soak gives no read its next command and advances no
   fill, and a take reaps the device's completions through a pick that leaves each command written and not yet
-  released to the device as it stands, one the poll wrote among them. NOT KEPT on this input: the simulated
-  disk behind the driver of the case named below, which leaves no submit unrung and hands over one completion
-  a pick; three
-  reads of one command each, the first's completion posted, the next's posted with its bytes corrupted, the
-  last's command held at the device; the poll at the last of their deadlines; and the device finishing what
-  it has at the soak's next reading of its clock behind the first take. The first take fails the corrupted
-  read at its check and writes that read's second read, the device ends that command at that reading, and the
-  second take applies its terminal. Shown by the case
-  `soak::monitor_tests::a_take_s_second_read_ends_within_the_takes_on_a_driver_that_does_not_defer_and_spends_the_further_take`.
+  released to the device as it stands, one the poll wrote among them. NOT KEPT on the input that
+  `soak::monitor_tests::a_take_s_second_read_ends_within_the_takes_on_a_driver_that_does_not_defer_and_spends_the_further_take`
+  plays, which gives no read its next command, advances no fill and has no command that its poll wrote.
   The
   takes release no submission that waits: until it has judged, the soak gives no read its next command and
   advances no fill, and a take reaps the device's completions through a pick that leaves each command the
   driver accepted and has not yet released to the device unreleased, one the poll wrote among them. A take can
   write one kind of command: the second read of a read that failed its check or, on the kinds `nvme` and
   `hdd`, that the device failed or cut short. No take releases it: it waits, written, for the next whole poll.
-  NOT KEPT on this input: the simulated disk behind the driver of the case named below, which leaves no
-  submit unrung and hands over one completion a pick; three reads of one command each, the first's completion
-  posted, the next's
-  posted with its bytes corrupted, the last's command held at the device; the poll at the last of their
-  deadlines; and the device finishing what it has at the soak's next reading of its clock behind the first
-  take. The first take fails the corrupted read at its check and writes that read's second read, the device
-  ends that command at that reading, and the second take applies its terminal. Shown by the case
-  `soak::monitor_tests::a_take_s_second_read_ends_within_the_takes_on_a_driver_that_does_not_defer_and_spends_the_further_take`.
+  NOT KEPT on the input that
+  `soak::monitor_tests::a_take_s_second_read_ends_within_the_takes_on_a_driver_that_does_not_defer_and_spends_the_further_take`
+  plays, which runs no read that the device failed or cut short.
   The shipped driver defers each command it accepts. On the kinds
   `ebs` and `hdd` its submit writes the read to its queue, whose submission doorbell the driver's next
   ordinary poll of that queue rings. On kind `nvme` it keeps the read, written to no queue, until a pick with
@@ -3248,15 +3237,10 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   judgment reads the clock behind the last take: a read that then has no verdict and has reached its 30
   seconds fails the run `Stalled`. A record that takes two commands ends `Stalled` there where its second
   command still waited for the soak to give it, and so do a read that waited for a free command and a read
-  whose command the poll wrote, which no take released. NOT KEPT on this input: the simulated disk behind the
-  driver of the case named below, which leaves no submit unrung and hands over one completion a pick; a read
-  of two
-  commands whose first command's completion is posted, a read of one command posted behind it, and a third
-  read whose command the device holds; the poll at the first read's deadline; and the device finishing what
-  it has at the soak's next reading of its clock behind the first take. The poll takes the first buffer and
-  writes the read's second command, the device ends that command at that reading, and a take takes its
-  completion and credits the read, which does not end `Stalled`. Shown by the case
-  `soak::monitor_tests::a_command_the_poll_at_a_deadline_writes_ends_within_the_takes_on_a_driver_that_does_not_defer_and_a_take_credits_its_read`.
+  whose command the poll wrote, which no take released. NOT KEPT on the input that
+  `soak::monitor_tests::a_command_the_poll_at_a_deadline_writes_ends_within_the_takes_on_a_driver_that_does_not_defer_and_a_take_credits_its_read`
+  plays, which runs no read whose second command waited for the soak to give it and none that waited for a
+  free command.
   A record that takes two commands ends `Stalled` there where its second
   command still waited for the soak to give it, and so do a read that waited for a free command and a read
   whose command the poll wrote and the driver deferred. The read-back judges so at its patience and the close
