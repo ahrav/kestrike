@@ -496,6 +496,8 @@ mod config;
 #[cfg(all(test, not(loom)))]
 mod config_tests;
 mod contained;
+#[cfg(all(test, not(loom)))]
+mod contained_tests;
 mod handle;
 #[cfg(all(test, not(loom)))]
 mod handle_tests;

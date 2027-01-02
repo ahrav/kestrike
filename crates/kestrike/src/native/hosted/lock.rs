@@ -22,7 +22,9 @@ use std::sync::atomic::{
 use std::sync::{Arc, PoisonError};
 #[cfg(not(all(test, loom)))]
 use std::sync::{Condvar, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(all(test, loom)))]
+use std::time::Instant;
 
 #[cfg(all(test, loom))]
 use loom::sync::atomic::AtomicU64;
@@ -79,13 +81,16 @@ pub(crate) trait Timer: Send + Sync + 'static {
     ) -> MutexGuard<'a, Table>;
 }
 
-/// The production timer: the microseconds since its start, over the condition's own timed wait.
-pub(crate) struct Monotonic(Instant);
+/// The production timer: the microseconds since its start, over the condition's own timed wait. In a Loom build it holds no start and each reading is zero, so it reads no clock of the host: the model leaves the production timer out, and a kernel that builds a production shell starts this timer with it, whose readings are then one value under every schedule.
+pub(crate) struct Monotonic(#[cfg(not(all(test, loom)))] Instant);
 
 impl Monotonic {
     /// A clock that reads zero now.
     pub(crate) fn start() -> Self {
-        Self(Instant::now())
+        Self(
+            #[cfg(not(all(test, loom)))]
+            Instant::now(),
+        )
     }
 
     /// A clock that read zero `ago` before now, for a case that needs the production timer far from zero; `None` on a host whose own clock has not run that long.
@@ -101,6 +106,9 @@ impl Timer for Monotonic {
         if let Some(now_us) = SIMULATED_US.get() {
             return now_us;
         }
+        #[cfg(all(test, loom))]
+        return 0;
+        #[cfg(not(all(test, loom)))]
         u64::try_from(self.0.elapsed().as_micros()).unwrap_or(u64::MAX)
     }
 
@@ -190,6 +198,9 @@ struct Said<W> {
     word: Option<W>,
     /// Whether the thread's closure has ended.
     ended: bool,
+    /// The count of the words written here, a word that a later write replaced among them, for a case to read: the word that a read takes says nothing of a word written under it.
+    #[cfg(test)]
+    sent: usize,
 }
 
 /// A started thread's one word to its starter, and the starter's wait for it: THE START'S WORD. The thread and its starter share one: the starter waits on it, and the thread's closure owns its [`Ending`] and tells through that.
@@ -197,6 +208,9 @@ pub(crate) struct Tell<W> {
     said: Mutex<Said<W>>,
     /// Signalled behind the word's write and behind the end's.
     wake: Condvar,
+    /// A case's gate on this word. The next [`Tell::send`] takes it and runs it on the sending thread, ahead of the word's write and with no lock of the word held: a case holds that sender there, behind everything it did ahead of its send, and lets it go.
+    #[cfg(all(test, not(loom)))]
+    pub(crate) gate: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl<W> Tell<W> {
@@ -204,10 +218,14 @@ impl<W> Tell<W> {
         let said = Said {
             word: None,
             ended: false,
+            #[cfg(test)]
+            sent: 0,
         };
         Self {
             said: Mutex::new(said),
             wake: Condvar::new(),
+            #[cfg(all(test, not(loom)))]
+            gate: Mutex::new(None),
         }
     }
 
@@ -218,9 +236,28 @@ impl<W> Tell<W> {
 
     /// Writes `word` and wakes the waiting thread. The slot's earlier content leaves the section with the write and is dropped behind the unlock. The started thread tells its start through its [`Ending`]; a containment writes its notice here, from whichever thread contains, so a starter that waits and a stop that waits each return on it.
     pub(crate) fn send(&self, word: W) {
-        let replaced = self.locked().word.replace(word);
+        #[cfg(all(test, not(loom)))]
+        {
+            let gate = (self.gate.lock().unwrap_or_else(PoisonError::into_inner)).take();
+            if let Some(gate) = gate {
+                gate();
+            }
+        }
+        let mut said = self.locked();
+        #[cfg(test)]
+        {
+            said.sent += 1;
+        }
+        let replaced = said.word.replace(word);
+        drop(said);
         self.wake.notify_one();
         drop(replaced);
+    }
+
+    /// The count of the words written here, read under the word's lock.
+    #[cfg(test)]
+    pub(crate) fn sent(&self) -> usize {
+        self.locked().sent
     }
 
     /// The thread's half of this word, for the thread's closure to own.

@@ -1,0 +1,25 @@
+{
+  "id": "escape-a-second-asker-of-a-containment-enters-the-given-supervisor-ahead-of-the-notice",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/native/hosted/handle.rs",
+    "function": "Shell::contain"
+  },
+  "defect": "Shell::contain took the list of the start's completed stages under the list's lock, released that lock and told the notice behind it. In the gap another asker could find the list taken, return without sending, and enter the given supervisor before the asker that took the list sent the notice.",
+  "property": {
+    "text": "No caller of Shell::contain goes on to its supervisor ahead of the notice: every other call, on whichever thread and whether it began ahead of the call that took the list or behind it, returns behind the table's containment and behind the notice the call that took the list told.",
+    "place": "documentation",
+    "pointer": "crates/kestrike/src/native/hosted/handle.rs, documentation of Shell::contain"
+  },
+  "fix": {
+    "state": "merged",
+    "regression": {
+      "path": "crates/kestrike/src/native/hosted/contained_tests.rs",
+      "tests": [
+        "native::hosted::contained_tests::a_second_asker_enters_the_given_supervisor_behind_the_first_asker_s_notice"
+      ]
+    }
+  },
+  "note": "The old order is possible by inspection. Neither this row nor the fixing commit cites a runtime execution exhibiting it. That commit, e63df62c96de, `hosted: a containment's notice is told inside the section of the list's lock`, keeps the guard of the list's lock to the end of the send, so the take of the list and the one notice are one section of that lock, and the supervisor's call stays outside it. The fixing commit describes what the regression and the Loom kernel detect with the early unlock; this row supplies no rerun of either faulty-form experiment. The row names no cause, no catch and no exclusion, and stays open."
+}

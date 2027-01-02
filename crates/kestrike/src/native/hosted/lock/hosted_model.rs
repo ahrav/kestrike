@@ -16,10 +16,11 @@
 //! - Polled: one request submitted ahead of the threads, a polling actor, a second reader that takes the first ticket once and then reads the mark for the ticket the entry's next request will bear, which no call handed it, and the model's thread, which polls `take` for the first request, yielding at each `Pending`, moves the clock, ahead of the first deadline still, submits a second request, whose deadline is another, and polls it, under `Signalled`. Each `Pending` names its own request's deadline, also where the second reader's take stands across the first request's end and the second's submit, and so does the mark read for the ticket to come; exactly one reader takes the first terminal, each request is read `Complete` once, and the first ticket reads `Gone` behind its terminal's return.
 //! - Word: no table. The model's thread is a starter that waits on the production [`Tell`] for the one word of a thread. The thread's closure tells its word and its end is never marked, as a polling thread's that runs on is not while its starter waits; or it signals the word's condition with nothing written, as a condition may wake its waiter with no signal, and then tells the same way; or it tells its word through the production ending and returns; or it returns with no word; or it unwinds with no word, caught where a spawned thread's own start catches it. The production ending's drop marks the end of each closure that ends. The starter returns in each: with the word where the closure told, whether or not its end is marked since, and with none where it ended without one.
 //! - Turn: no request, and a timer of the kernel's own, whose clock is Loom's atomic, read and written relaxed: a schedule switches at each read of it, and a read of it brings its thread nothing of the thread that wrote it. A polling-side thread turns the table once beside the model's thread, which closes admission and then moves the clock. A turn that answers open read its time ahead of that move. Every other turn answers closed: at its first read of the word, or at its second, behind its time's read.
+//! - Notice: no request. The model's thread and one thread beside it each ask a containment through one shell's supervisor, the production one of `contained.rs` over a production [`Shell`], whose list holds one stage and whose word's end is marked, so a read of the word waits for nothing. The supervisor the start was given reads the word at each entry, as a stop's wait does, and notes what it took. In every schedule the first entry takes the notice with the stage and the second takes nothing, and the word's own count of its publications reads one: no asker enters the given supervisor ahead of the notice, and one notice is told, with no word written under it. Each asker's entry is the first in one schedule.
 //!
 //! Negative controls, each one faulty step written over the wrapper's fields, or the word's, in place of the production call and each ending in Loom's deadlock report: a publish that signals no waiter (callers), a stop that wakes the waiters of one entry (stop), a containment that signals the polling thread alone (containment), a wait that gives its timer no deadline (callers with no polling actor), a wait that parks without counting itself a sleeper of its entry, which a publish then signals no more (callers), an idle that parks without marking the polling thread parked, which a submit and the close then signal no more (callers), and an ending that marks the closure's end and signals no one, which leaves a starter that parked ahead of the end parked (word, the closure that returns with no word).
 //!
-//! Bounds: Loom 0.7.2, at most three threads beside the model's own. The callers kernel with a polling actor, the stop kernel, the containment kernel and the polled kernel check every schedule of at most three preemptions, and every other kernel checks every schedule. The model leaves out `lend`, `put`, `unlend`, `cancel`, `unstarted`, `discharge`, `rekey` and `decide_rekey`, the `Admitted` report, the production timer, a wake without a signal, which Loom's conditions never make and for which the word kernel's thread stands in by a signal with nothing written, and a lock poisoned by a panic. An expiring wait holds the lock from its first look to its deadline, so no schedule runs another thread's section between the two, and it never parks. The clock moves in such a wait and by the readers kernel's own stores, so a polling turn can expire a queued request whose caller a schedule held ahead of its wait; the polled kernel moves it once as well, ahead of every deadline. What no schedule holds is a waiter parked while a polling turn, a stop or a containment runs at or after its deadline, so the wake such a turn, stop or containment owes a parked waiter is left out. The word kernel runs one thread beside the starter and no spawn or join of the standard library: its unwind is raised and caught inside that thread, with no panic hook run, and the runtime's frame that closes admission is no part of it. That thread makes its ending inside its closure's body, so the closure's ownership of the ending, a closure that is dropped uncalled and the place of the ending's drop behind the body's frames are outside the model. The thread waits on no condition, and the closure whose end is never marked makes no ending in place of keeping one across a wait of its own: so a history that Loom ends in its deadlock report ends with the thread's closure gone, and the unwind of that report drops no ending. The turn kernel checks every schedule of its two threads. Its clock moves in a step behind the close's return, and Loom gives a sequentially consistent read the last sequentially consistent store that its schedule ran, so the kernel holds the turn's two reads of the word, and the read of its time between them, to the order of the schedule: a turn that reads the word once, ahead of its time, answers open at the moved clock in one schedule, and so does a turn whose second read, or a close whose store, is relaxed. Loom keeps the word's first value as a store of another ordering, which such a read may take past a later store, so the kernel's first step writes that value again as a section does. That a machine runs those reads and stores in the order of its clock is the platform's and no part of the model. Nor is the order of the turn's second read behind a processor's sample of its counter: the kernel runs each thread's steps in the order of its lines over a clock that is an atomic of the schedule, so it passes with the lock's serialization behind the time's read and without it. No kernel runs one turn that takes no lock behind another, as a polling thread whose idle sleep is zero does: the polling actor parks between its turns. So how many such turns pass ahead of the one that reads a store is outside the model as well.
+//! Bounds: Loom 0.7.2, at most three threads beside the model's own. The callers kernel with a polling actor, the stop kernel, the containment kernel and the polled kernel check every schedule of at most three preemptions, and every other kernel checks every schedule. The model leaves out `lend`, `put`, `unlend`, `cancel`, `unstarted`, `discharge`, `rekey` and `decide_rekey`, the `Admitted` report, the production timer, a wake without a signal, which Loom's conditions never make and for which the word kernel's thread stands in by a signal with nothing written, and a lock poisoned by a panic. An expiring wait holds the lock from its first look to its deadline, so no schedule runs another thread's section between the two, and it never parks. The clock moves in such a wait and by the readers kernel's own stores, so a polling turn can expire a queued request whose caller a schedule held ahead of its wait; the polled kernel moves it once as well, ahead of every deadline. What no schedule holds is a waiter parked while a polling turn, a stop or a containment runs at or after its deadline, so the wake such a turn, stop or containment owes a parked waiter is left out. The word kernel runs one thread beside the starter and no spawn or join of the standard library: its unwind is raised and caught inside that thread, with no panic hook run, and the runtime's frame that closes admission is no part of it. That thread makes its ending inside its closure's body, so the closure's ownership of the ending, a closure that is dropped uncalled and the place of the ending's drop behind the body's frames are outside the model. The thread waits on no condition, and the closure whose end is never marked makes no ending in place of keeping one across a wait of its own: so a history that Loom ends in its deadlock report ends with the thread's closure gone, and the unwind of that report drops no ending. The turn kernel checks every schedule of its two threads. Its clock moves in a step behind the close's return, and Loom gives a sequentially consistent read the last sequentially consistent store that its schedule ran, so the kernel holds the turn's two reads of the word, and the read of its time between them, to the order of the schedule: a turn that reads the word once, ahead of its time, answers open at the moved clock in one schedule, and so does a turn whose second read, or a close whose store, is relaxed. Loom keeps the word's first value as a store of another ordering, which such a read may take past a later store, so the kernel's first step writes that value again as a section does. That a machine runs those reads and stores in the order of its clock is the platform's and no part of the model. Nor is the order of the turn's second read behind a processor's sample of its counter: the kernel runs each thread's steps in the order of its lines over a clock that is an atomic of the schedule, so it passes with the lock's serialization behind the time's read and without it. No kernel runs one turn that takes no lock behind another, as a polling thread whose idle sleep is zero does: the polling actor parks between its turns. So how many such turns pass ahead of the one that reads a store is outside the model as well. The notice kernel checks every schedule of its two threads. Under Loom the shell's own locks are Loom's mutexes, so a schedule switches where an asker asks for the list's lock and at each step of the send: an asker that a schedule runs between the other asker's take of the list and the word's write is what the kernel holds. It has no control of its own: the list's lock is the shell's, which no step of this module writes over.
 //!
 //! Run with `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_LTO=false cargo test -p kestrike --lib --release hosted_model`.
 
@@ -30,10 +31,15 @@ use std::sync::atomic::{
 };
 use std::sync::{Arc, Mutex as Plain};
 
-use loom::sync::{Condvar, MutexGuard};
+use loom::sync::{Condvar, Mutex, MutexGuard};
 use loom::thread;
 
+use super::super::contained;
+use super::super::handle::Shell;
+use super::super::runtime::{StartError, Told};
 use super::{Report, Shared, Submitted, Tell, Timer};
+use crate::native::bringup;
+use crate::native::watchdog::Supervisor;
 use crate::net::driver::table::{Done, Table, Taken, Ticket, Work};
 use crate::net::driver::{Limits, Outcome, Refusal, Request, Terminal};
 
@@ -934,6 +940,60 @@ fn starting(closure: Closure, frame: Frame) {
     thread.join().unwrap();
 }
 
+/// The notice kernel's given supervisor: each entry reads the shell's word and notes what it took, in the order of the entries.
+struct Noting {
+    shell: Arc<Shell>,
+    found: Mutex<Vec<Option<Told>>>,
+}
+
+impl Supervisor for Noting {
+    fn contain(&self) {
+        let mut found = self.found.lock().unwrap();
+        found.push(self.shell.tell.told());
+    }
+}
+
+/// The notice kernel: two askers of one shell's supervisor.
+fn asking(witnesses: &Witnesses) {
+    let shell = Shell::new(Table::new(1, LIMITS), 1);
+    shell.acquired(bringup::Stage::Arena);
+    drop(shell.tell.ending());
+    let found = Mutex::new(Vec::new());
+    let given = Arc::new(Noting {
+        shell: Arc::clone(&shell),
+        found,
+    });
+    let supervisor = contained::over(&shell, given.clone());
+    // An asker's own count of the entries behind its return: one where its entry is the first and the other asker has not entered.
+    let ask = |supervisor: Arc<dyn Supervisor>, given: Arc<Noting>| {
+        supervisor.contain();
+        given.found.lock().unwrap().len()
+    };
+    let second = {
+        let (supervisor, given) = (Arc::clone(&supervisor), Arc::clone(&given));
+        thread::spawn(move || ask(supervisor, given))
+    };
+    let first = ask(supervisor, Arc::clone(&given));
+    let second = second.join().unwrap();
+    witnesses.note("a first asker that entered ahead of the second", first == 1);
+    witnesses.note(
+        "a second asker that entered ahead of the first",
+        second == 1,
+    );
+    let held = vec![bringup::Stage::Arena];
+    let notice = Some(Err(StartError::Contained { held }));
+    assert_eq!(
+        *given.found.lock().unwrap(),
+        [notice, None],
+        "the supervisor the start was given was entered ahead of the notice, or a second notice was told"
+    );
+    assert_eq!(
+        shell.tell.sent(),
+        1,
+        "the word was published more than once, or not at all"
+    );
+}
+
 #[test]
 fn a_completion_leaves_the_table_at_most_once_for_its_own_caller() {
     let polling = Some(Polling::Production);
@@ -1023,6 +1083,14 @@ fn a_starter_returns_where_its_thread_tells_and_where_its_closure_ends_with_no_w
         eprintln!("the word kernel's closure: {closure:?}");
         loom::model(move || starting(closure, Frame::Production));
     }
+}
+
+#[test]
+fn a_second_asker_enters_the_given_supervisor_behind_the_one_notice() {
+    explore(asking).require(&[
+        "a first asker that entered ahead of the second",
+        "a second asker that entered ahead of the first",
+    ]);
 }
 
 #[test]
