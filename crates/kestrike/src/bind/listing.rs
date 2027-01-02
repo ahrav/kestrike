@@ -720,7 +720,9 @@ pub(crate) fn sole_name<'v>(links: &[Link<'v>], own: &Link<'v>) -> Option<&'v st
     (!others.any(|link| link.name == own.name)).then_some(own.name)
 }
 
-/// What a capture takes from a device's address listing.
+/// What a capture takes from a device's address listing. A capture holds
+/// the values of its two looks at the listing against each other.
+#[derive(PartialEq, Eq)]
 pub(crate) struct Addressed {
     /// The device's interface index, which the kernel keeps for a device
     /// across its renames.

@@ -1573,6 +1573,18 @@ fn a_host_without_ipv6_feeds_its_ipv6_program_no_command() {
 struct Ordered<'k> {
     kernel: &'k FakeKernel,
     events: std::cell::RefCell<Vec<String>>,
+    /// A change of the host that the stand-in makes behind the finish of the program noted by the two
+    /// arguments beside it, which is behind that program's last run.
+    behind: Option<(&'static str, &'k dyn Fn())>,
+}
+
+impl<'k> Ordered<'k> {
+    /// The change this kernel makes behind the finish of the program with `args`, where it makes one.
+    fn behind(&self, args: &[&str]) -> Option<&'k dyn Fn()> {
+        (self.behind)
+            .filter(|(program, _)| *program == noted(args))
+            .map(|(_, change)| change)
+    }
 }
 
 struct Noted<'k, T: ?Sized> {
@@ -1581,6 +1593,8 @@ struct Noted<'k, T: ?Sized> {
     /// of them open with `-4`.
     arguments: String,
     events: &'k std::cell::RefCell<Vec<String>>,
+    /// The change the stand-in makes behind this program's finish.
+    behind: Option<&'k dyn Fn()>,
 }
 
 /// The first two of `args`, with a space between them, as [`Noted`] notes a program.
@@ -1597,12 +1611,14 @@ impl<'k> Started for Noted<'k, dyn Started + 'k> {
             tool,
             arguments,
             events,
+            behind,
         } = *self;
         events.borrow_mut().push(format!("feed {arguments}"));
         Box::new(Noted {
             tool: tool.feed(input),
             arguments,
             events,
+            behind,
         })
     }
 }
@@ -1612,7 +1628,11 @@ impl<'k> Fed for Noted<'k, dyn Fed + 'k> {
         self.events
             .borrow_mut()
             .push(format!("finish {}", self.arguments));
-        self.tool.finish()
+        let finished = self.tool.finish();
+        if let Some(change) = self.behind {
+            change();
+        }
+        finished
     }
 }
 
@@ -1626,6 +1646,7 @@ impl Kernel for Ordered<'_> {
             tool: self.kernel.start(program, args)?,
             arguments: noted(args),
             events: &self.events,
+            behind: self.behind(args),
         }))
     }
 
@@ -1642,6 +1663,7 @@ impl Kernel for Ordered<'_> {
             tool: (self.kernel).start_settled_listing(program, args, census)?,
             arguments: noted(args),
             events: &self.events,
+            behind: self.behind(args),
         }))
     }
 
@@ -1692,13 +1714,16 @@ impl Kernel for Ordered<'_> {
 /// IPv6 program (`-6 -json`), the JSON listing of the links and the IPv4
 /// rules (`-4 -json`) and the address listing (`-json -details`). A trace
 /// that noted the first argument alone reads the same where the two
-/// programs that open with `-4` are finished the other way round.
+/// programs that open with `-4` are finished the other way round. Behind
+/// the four finishes the capture feeds and finishes the address listing
+/// once more, its second look.
 #[test]
 fn the_capture_feeds_each_program_before_it_finishes_any() {
     let fixture = Fixture::new(512);
     let kernel = Ordered {
         kernel: &FakeKernel::new(&fixture.host),
         events: std::cell::RefCell::default(),
+        behind: None,
     };
     assert!(fixture.host.net_state(&kernel, "ens6").is_ok());
     assert_eq!(
@@ -1711,8 +1736,44 @@ fn the_capture_feeds_each_program_before_it_finishes_any() {
             "finish -4 -o",
             "finish -6 -json",
             "finish -4 -json",
+            "finish -json -details",
+            "feed -json -details",
             "finish -json -details"
         ]
+    );
+}
+
+/// The second look at the ENI's addresses stands behind the last run of the capture's IPv4 program and
+/// of its program of the links and the IPv4 rules. The stand-in changes the host behind the finish of
+/// one of the two, which is behind that program's last run: the ENI's address, preferred in each listing
+/// ahead of that finish, lists as deprecated from there on. The fake kernel runs a program where it is
+/// fed, so the first look read the address as preferred, and the capture refuses with `deprecated` in
+/// both rows. A capture that made its second look beside the first, or ahead of either finish, reads
+/// the address as preferred twice and records it so.
+#[test]
+fn a_capture_looks_at_the_addresses_again_behind_the_last_run_of_its_route_and_rule_programs() {
+    let captured = |program: &'static str| {
+        let fixture = Fixture::new(512);
+        let fake = FakeKernel::new(&fixture.host);
+        let deprecate = || {
+            let turned = fake_links::ens6_address()
+                .flag("deprecated")
+                .lifetimes(2400, 0);
+            fake_links::script_addresses(&fake, &fake_links::ens6(), &[turned]);
+        };
+        let kernel = Ordered {
+            kernel: &fake,
+            events: std::cell::RefCell::default(),
+            behind: Some((program, &deprecate)),
+        };
+        fixture.host.net_state(&kernel, "ens6").map(drop)
+    };
+    let refused = || Err(EniError::Unverifiable("deprecated"));
+    assert_eq!(
+        [captured("-4 -o"), captured("-4 -json")],
+        [refused(), refused()],
+        "the address turns behind the finish of (the IPv4 program, the program of the links and the \
+         IPv4 rules)"
     );
 }
 
@@ -1729,6 +1790,7 @@ fn a_kernel_that_keeps_the_provided_run_holding_is_refused_by_the_method_s_name_
     let kernel = Ordered {
         kernel: &fake,
         events: std::cell::RefCell::default(),
+        behind: None,
     };
     let held = fs::File::open(&fixture.root).expect("premise: the fixture's root opens");
     let batch = "route replace 10.0.2.0/24 dev if6\n";
@@ -1785,7 +1847,8 @@ impl Kernel for Relayed<'_> {
 
     fn start<'k>(&'k self, _: &str, _: &[&str]) -> std::io::Result<Box<dyn Started + 'k>> {
         unreachable!(
-            "a capture starts three of its programs as settled listing runs and one as a plain one"
+            "a capture starts three of its programs as settled listing runs and the address \
+             listing, at each of its two looks, as a plain one"
         )
     }
 
@@ -1864,10 +1927,14 @@ impl Kernel for Relayed<'_> {
 /// any listing, so a capture that refuses returns with no program
 /// left to its drop, which signals the tool and reaps it in a wait with no
 /// bound, but the fed first run of its IPv6 program where the route
-/// census's reading at that run's feed failed, which no row scripts. Each row runs the capture over four live tools and counts, in the
+/// census's reading at that run's feed failed, which no row scripts. Each row runs the capture over live tools and counts, in the
 /// runner's record of its waits and signals, the exits a wait that does
 /// not block returned, which a finished run makes, and the signals and
-/// blocking waits, which the drop of an unfinished runner makes. The rows:
+/// blocking waits, which the drop of an unfinished runner makes. A capture
+/// whose four programs each returned a listing runs a fifth tool, its
+/// second look at the addresses, and finishes it as well, also where a
+/// listing then refuses: the first two rows count five exits. A capture
+/// with a program that exits 1 makes no second look and counts four. The rows:
 /// the fixture's listings, which the capture admits; an IPv4 listing with
 /// a route that holds a program's annotation; an IPv4 program that exits
 /// 1; that refused IPv4 listing beside an IPv6 program that exits 1, which
@@ -1946,8 +2013,8 @@ fn a_capture_finishes_each_fed_program_and_a_refusal_leaves_none_to_its_drop() {
                     captured(true, Some(["-4", "-json"])),
                 ],
                 [
-                    (Ok(true), 4, 0),
-                    (refused("routes"), 4, 0),
+                    (Ok(true), 5, 0),
+                    (refused("routes"), 5, 0),
                     (refused("ip"), 4, 0),
                     (refused("routes"), 4, 0),
                     (refused("ip"), 4, 0),

@@ -184,12 +184,20 @@
 //!   one whole resolution of the ENI: its rounds of metadata requests and
 //!   its `ip` listings, inside the resolution's own deadline and one
 //!   round behind it (`Host::resolve_eni_while` in `eni.rs` states the
-//!   sequence and `DISCOVERY_LIMIT` the deadline), and, on a refusal
-//!   ahead of the listings' end, the reap of each `ip` it then kills,
+//!   sequence and `DISCOVERY_LIMIT` the deadline). Those listings are the
+//!   four programs of a capture and, behind their finish, the capture's
+//!   second look at the ENI's addresses, one more plain listing run of
+//!   the address listing under a deadline and a cleanup bound of its own,
+//!   which the capture finishes where it starts it and leaves to no drop
+//!   (`eni.rs` states what it refuses and how long a capture takes at the
+//!   most). On a refusal
+//!   ahead of the listings' end, the bind keeps the lock for the reap of
+//!   each `ip` it then kills,
 //!   for up to the tool runner's cleanup bound, a deadline that the
 //!   runner reads between its waits: behind it the bind leaves that
 //!   `ip` unreaped, the first run of a settled listing run of the system
-//!   kernel's `start_settled_listing` or the address listing's plain
+//!   kernel's `start_settled_listing` or the address listing's first
+//!   plain
 //!   listing run of its `start_listing`, each a listing run that writes
 //!   nothing and holds no file of the lock
 //!   (`Drop for Running` in `tool.rs`).

@@ -452,7 +452,22 @@ where the address has them, `metric`, `broadcast`, `noprefixroute`,
 `secondary`, `dynamic` and the two lifetimes. A listing outside that
 form, of another device or with no `addr_info` refuses the bind with
 `ip`, and an address with another member refuses it under the words
-below. The listing holds the ENI's IPv6 addresses as well, which a bind
+below. Each check of a bind reads that listing twice, in two runs of
+`ip`: the first beside its route and rule listings, the second behind
+the last run of those. An address that the second run lists outside
+that form refuses the bind under the same words: an address whose
+preferred lifetime ended between the two runs is listed as deprecated
+in the second and refuses with `deprecated`. A second run that fails,
+or that lists another interface index, other alternative names, other
+addresses or another order of them than the first, refuses the bind
+with `ip`. A lifetime that counted down between the two runs refuses
+nothing. A bind refused so has made no driver write for the ENI; run it
+again once the ENI's addresses stand still, and for `deprecated` once
+`ip -4 addr show dev <device>` lists the address without that word.
+The two runs shorten the stretch in which an address can change
+unseen and do not shut it: an address that changes behind a check's
+second run and ahead of the ENI's driver write is recorded as that run
+read it. The listing holds the ENI's IPv6 addresses as well, which a bind
 reads from the kernel's own table. A release
 whose replay failed looks the
 returned ENI up again and replays from its first command, with listings

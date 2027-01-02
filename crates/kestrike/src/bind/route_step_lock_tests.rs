@@ -828,8 +828,9 @@ fn a_bind_holds_the_route_step_lock_from_its_last_capture_of_an_eni_through_its_
 }
 
 /// A bind that cannot take the route-step lock fails its `network` step
-/// ahead of its last capture of the ENI: it makes no second read of the
-/// ENI's addresses and no driver write, leaves the ENI on `ena` and no
+/// ahead of its last capture of the ENI: it makes no second capture of the
+/// ENI, whose addresses it read in the two looks of its first capture
+/// alone, and no driver write, leaves the ENI on `ena` and no
 /// record, and its line names the lock and its directory ahead of the
 /// error. A directory stands at the lock's entry, in a device lock
 /// directory that an acquisition made.
@@ -845,7 +846,8 @@ fn a_bind_that_cannot_take_the_route_step_lock_fails_its_network_step_with_the_e
         fs::create_dir(fixture.device_locks().join(ROUTE_STEP_LOCK)).map_err(|error| error.kind());
     let answer = bind_eni(&binder, None, &FakeMetadata::new());
     let runs = binder.kernel.runs.borrow();
-    let captures = runs.iter().filter(|run| *run == SHOW_ADDR).count();
+    // A capture reads the ENI's addresses twice, so two reads are one capture's.
+    let looks = runs.iter().filter(|run| *run == SHOW_ADDR).count();
     let named = format!(
         "network failed: the route-step lock in {}: {}; device now ",
         fixture.device_locks().display(),
@@ -856,12 +858,12 @@ fn a_bind_that_cannot_take_the_route_step_lock_fails_its_network_step_with_the_e
         (
             entry,
             line.is_err_and(|line| line.starts_with(&named)),
-            captures,
+            looks,
             binder.kernel.writes.borrow().len(),
             fixture.host.driver(ENI_BDF).as_deref(),
             mappings_path(&fixture.state_dir()).exists(),
         ),
-        (Ok(()), true, 1, 0, Some("ena"), false),
+        (Ok(()), true, 2, 0, Some("ena"), false),
         "(the directory made at the lock's entry, the bind's line names the network step, the lock and its \
          directory ahead of the refusal, the reads of the ENI's addresses, the driver writes, the ENI's \
          driver, a record left): {answer:?} behind {runs:?}"

@@ -4930,7 +4930,9 @@ fn the_eni_s_second_check_refuses_a_changed_network_state() {
         let fixture = Fixture::new(4096);
         let binder = new_binder(&fixture);
         let mut queued = binder.kernel.queued.borrow_mut();
-        queued.insert(SHOW_ADDR.into(), addresses.map(Some).into());
+        // Each check's capture looks at the address listing twice.
+        let looks = addresses.map(|listing| [Some(listing.clone()), Some(listing)]);
+        queued.insert(SHOW_ADDR.into(), looks.into_iter().flatten().collect());
         queued.insert(
             SHOW_ROUTE.into(),
             [Some(routes.to_owned()), Some(second_routes.to_owned())].into(),
@@ -5083,11 +5085,14 @@ fn the_eni_s_second_check_repeats_its_refusals() {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     let listed = ens6_listing(&[fake_links::ens6_address()]);
+    // The first check's capture looks at the address listing twice, and the second check's first
+    // look is the read that fails.
+    let looks = [Some(listed.clone()), Some(listed), None];
     binder
         .kernel
         .queued
         .borrow_mut()
-        .insert(SHOW_ADDR.into(), [Some(listed), None].into());
+        .insert(SHOW_ADDR.into(), looks.into());
     let refused = bind_eni_through(&binder, &FakeMetadata::new()).unwrap_err();
     assert!(
         matches!(refused, BindError::Eni(EniError::Unverifiable("ip"))),

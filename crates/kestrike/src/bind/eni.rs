@@ -211,8 +211,11 @@
 //! it names another. The capture supports Linux 5.14 and later: an earlier kernel
 //! also derives a `broadcast` entry for a prefix's network address, so the
 //! capture returns `"routes"`. The capture finishes its four `ip` programs
-//! ahead of its first judgment of any listing, so each of its answers
-//! behind their feed waits for the four finishes, inside each program's
+//! ahead of its first judgment of any listing, and behind those finishes,
+//! where each returned a listing, it runs the address listing a second
+//! time (the second look, below), so each of its answers
+//! behind their feed waits for the four finishes and for that run, inside
+//! each run's
 //! bounds. A refusal ahead of the feed leaves the four programs to their
 //! drops. The drop of the IPv6 program, that of the program of the links
 //! and the IPv4 rules and that of the address listing
@@ -262,8 +265,54 @@
 //! `"addresses"`, which a host whose census cannot be read at all meets
 //! first. The fourth program,
 //! the address listing, lists no route and no
-//! rule: it is a plain listing run (`Kernel::start_listing`), read once. Its
-//! refusals keep their order among themselves; a resolution of the ENI
+//! rule: it is a plain listing run (`Kernel::start_listing`), and the
+//! capture makes it twice. The first look starts beside the other three
+//! programs and reads the kernel from its feed on, while they run. An
+//! address whose preferred lifetime ends behind that read is one the
+//! kernel lists as `deprecated` from then on, and a record of the first
+//! look alone would hold it as it was, which a release writes back as
+//! preferred with no end. So behind the four finishes, where each
+//! returned a listing, the capture runs the same program once more on
+//! the same command (the second look, `Kernel::list`), behind the last
+//! run of the IPv4 program and of the program of the links and the IPv4
+//! rules, and reads it with the reader of the first. A second look whose
+//! run fails refuses with `"ip"`. A second look that the reader refuses
+//! answers in the reader's word, as `"deprecated"` for an address the
+//! kernel has marked so since the first look, and the capture
+//! keeps that listing for the classes of the refusal, where it keeps the
+//! first look's for every other. A second look that gives another
+//! interface index, other alternative names, other IPv4 addresses or
+//! another order of them, or other IPv6 addresses than the first refuses
+//! with `"ip"`, as a listing that does not settle does. The reader gives
+//! no lifetime, so a count that fell between the two looks is no
+//! difference. These refusals stand directly behind those of the first
+//! look's reader and ahead of every judgment of a route or a rule. A
+//! capture of which one of the four runs failed refuses as that failure
+//! does and makes no second look. The second look shortens the stretch
+//! in which an address can change unseen and does not shut it: a capture
+//! is no picture of the device at the move. Behind the second look stand
+//! the capture's judgments, its read of `ipv6_route`, its checks of the
+//! device's MAC and of the count of uevents, the rest of the ENI's
+//! resolution, the compare of a second check's capture with the record,
+//! the read of the loaded modules and the driver writes of the move, and
+//! an address whose preferred lifetime ends there is recorded as
+//! preferred. The second look is a listing run of its own, under its own
+//! deadline from its spawn and its own cleanup bound (`LIMITS` in
+//! `tool.rs`); the capture starts, feeds and finishes it in one call, so
+//! no refusal leaves it to a drop. The `ip` runs of a capture therefore
+//! end within what its four programs take, which is the latest
+//! program's deadline (`LIMITS.total` from its spawn), one cleanup bound
+//! (`LIMITS.cleanup`) for each of the four, the starts of their further
+//! runs and of each process of the IPv4 program, the last pass of each
+//! run's capture and the readings of the census, and behind that within
+//! the second look's start, one `LIMITS.total` and one `LIMITS.cleanup`.
+//! `DISCOVERY_LIMIT` holds a capture with its second look: a
+//! resolution of the ENI runs the capture inside a round of its metadata
+//! requests and asks its deadline behind that round, so a capture that
+//! ends past the deadline, its second look included, answers
+//! `"deadline"`, and the deadline stops no run of a capture. The address
+//! listing's refusals keep their order among themselves at each look; a
+//! resolution of the ENI
 //! that counts the capture inside its deadline answers `"deadline"` ahead
 //! of the capture's refusal where a program runs past that deadline.
 //!
@@ -719,9 +768,15 @@ const READS: [Duration; 4] = [
 /// the IPv4 rules as JSON are
 /// settled by the agreement alone.
 /// The fourth program, the address listing, lists no route and no rule: it
-/// is a plain listing run ([`Kernel::start_listing`]), read once, and a
+/// is a plain listing run ([`Kernel::start_listing`]), and a
 /// listing beside which `ip` wrote to its standard error fails its run.
+/// The read makes that run twice: the first look, started with the other
+/// three programs, and the second look, a run of its own on the same
+/// command ([`Kernel::list`]) that the read starts, feeds and finishes
+/// behind the finishes of the four, on the kernel the four were started
+/// on. The module text states what the second look refuses.
 pub(crate) struct IpShows<'k> {
+    kernel: &'k dyn Kernel,
     ip: Box<dyn Started + 'k>,
     ip6: Box<dyn Started + 'k>,
     rules4: Box<dyn Started + 'k>,
@@ -730,12 +785,14 @@ pub(crate) struct IpShows<'k> {
 
 impl<'k> IpShows<'k> {
     /// Starts the IPv6 program, the program of the links and the IPv4
-    /// rules and the address listing on `kernel`, the
+    /// rules and the first look of the address listing on `kernel`, the
     /// IPv6 program held to the route census of `host`'s network
     /// namespace ([`Host::shown_census`]), and takes the IPv4 program's
-    /// settled listing run, whose processes start at its finish.
+    /// settled listing run, whose processes start at its finish. The
+    /// value keeps `kernel` for the address listing's second look.
     pub(crate) fn start(kernel: &'k dyn Kernel, host: &'k Host) -> io::Result<Self> {
         Ok(Self {
+            kernel,
             ip: kernel.start_settled_listing("ip", &IP_SHOW, None)?,
             ip6: kernel.start_settled_listing("ip", &IP_SHOW6, Some(host.shown_census()))?,
             rules4: kernel.start_settled_listing("ip", &IP_RULES4, None)?,
@@ -1918,7 +1975,7 @@ impl Host {
     /// state is returned only when the counter reads the same before and
     /// after the read. The pass is made once, each of its three programs that
     /// list routes and rules a settled listing run and its address listing a
-    /// plain one, so a read the counter moved across
+    /// plain one that the pass makes twice, so a read the counter moved across
     /// refuses and is not repeated.
     ///
     /// # Errors
@@ -1979,6 +2036,7 @@ impl Host {
         kept: &mut Listings,
     ) -> Result<NetState, EniError> {
         let IpShows {
+            kernel,
             ip,
             ip6,
             rules4,
@@ -2111,14 +2169,17 @@ impl Host {
         // The IPv6 program's settled run also takes the route census at
         // its feed, where its input is not empty, and behind each of its
         // runs, and counts a run only under a still one (`shown_census`).
-        // The address listing is a plain listing run, read once.
+        // The address listing is a plain listing run, made twice: its
+        // first look is the fourth of these programs, and its second is
+        // started behind their finishes (below).
         // The four finishes follow one another, so the four
         // end within the latest program's deadline, one cleanup bound for
         // each of the four, the starts of their further runs and of each
         // process of the IPv4 program, the last
         // pass of each run's capture (`capture` in `tool.rs`) and the
         // readings of the census, which run on this thread under no bound
-        // of the runs'. The IPv6
+        // of the runs'. The second look ends within its own start, its
+        // own run's deadline and one cleanup bound behind them. The IPv6
         // run's failure is judged where its listing is read: behind the
         // judgment of the address listing, of a line behind the first IPv4
         // rule that no index leads and of each route line of the IPv4 listing,
@@ -2129,7 +2190,8 @@ impl Host {
         // judged where its listing is read as well: behind the judgment of
         // the words of the IPv4 rules' printed lines.
         // Each answer behind this feed waits for
-        // the four finishes, and a resolution of the ENI that
+        // the four finishes and, where each returned a listing, for the
+        // second look, and a resolution of the ENI that
         // counts the capture inside its deadline answers `deadline` ahead of
         // a refusal where a program runs past it.
         let (ip, ip6, rules4, device) = (
@@ -2140,6 +2202,16 @@ impl Host {
         );
         let (output, output6, rules4, device) =
             (ip.finish(), ip6.finish(), rules4.finish(), device.finish());
+        // The second look at the device's addresses. The first look read the kernel while the other
+        // programs ran, and an address whose preferred lifetime ends behind that read stands in it as
+        // preferred, which a release would write back with no end. So the capture runs the address
+        // listing once more, a plain listing run of the same program fed the same command, behind the
+        // four finishes above and so behind the last run of the IPv4 program and of the program of the
+        // links and the IPv4 rules. The run is started, fed and finished here, inside its own deadline
+        // and cleanup bound, so no refusal leaves it to a drop. A capture of which one of the four runs
+        // failed refuses below as that failure does: it can give no state, and starts no further run.
+        let finished = output.is_ok() && output6.is_ok() && rules4.is_ok() && device.is_ok();
+        let again = finished.then(|| kernel.list("ip", &IP_DEVICE, &input_device));
         let addressed6 = v6_addresses.lines().any(|line| !line.trim().is_empty());
         // On a host without IPv6 the IPv6 program is fed no command, and a program fed none
         // prints nothing. An output it prints all the same is outside the form, which holds one
@@ -2157,12 +2229,32 @@ impl Host {
         };
         let output = (kept.output.as_deref()).ok_or(EniError::Unverifiable("ip"))?;
         let device = (kept.device.as_deref()).ok_or(EniError::Unverifiable("ip"))?;
+        let first = addressed(device, netdev)?;
+        // The second look is read by the reader of the first. A run that failed shows nothing of the
+        // addresses behind the other programs' runs. An address the reader turns away, as one the kernel
+        // lists as deprecated since the first look, refuses in the reader's word, and the classes of that
+        // refusal read the listing that refused. A look that gives another index, other alternative
+        // names, other IPv4 addresses or another order of them, or other IPv6 addresses than the first
+        // refuses as a listing that does not settle does: the record would hold what the device no longer
+        // shows. The reader gives no lifetime, so a count that fell between the two looks is no
+        // difference.
+        if let Some(again) = again {
+            let again = again.map_err(|_| EniError::Unverifiable("ip"))?;
+            match addressed(&again, netdev) {
+                Ok(second) if second == first => {}
+                Ok(_) => return Err(EniError::Unverifiable("ip")),
+                Err(refusal) => {
+                    kept.device = Some(again);
+                    return Err(refusal);
+                }
+            }
+        }
         let listing::Addressed {
             index,
             altnames,
             addresses,
             addresses6,
-        } = addressed(device, netdev)?;
+        } = first;
         // The device's listing is the second view of its IPv6 addresses, behind the kernel's table: an
         // address the listing holds and the table did not give arrived between the two, or the table's
         // listing lost it.
