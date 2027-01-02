@@ -2719,16 +2719,16 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// instance that the awaited standby's live entry binds ([`standby_awaited`]). `awaited` names `record`'s standby
     /// or is `None` if the caller observed that host as lost. When the write can complete the fence,
     /// `release_attach` reads the stored shard record, and a standby it names that differs from `record`'s standby
-    /// is the awaited standby. On a volume whose record names another shard that names it active, the fence that
-    /// the write can complete is that shard's: its owner and its standby, as `Reconciler::entry_exits` read them,
-    /// decide the wait in the place of `record`'s and of `awaited`, and no reading of the caller's ends it. There
-    /// too the call reads the stored record of `record`'s shard where the write can complete the fence, and
-    /// refuses `Conflict` or `SingleReach` for what that record holds by then, or returns the error of that read,
-    /// each ahead of the last listing; the census read of `Reconciler::entry_exits`, the two settled listings and
-    /// the last listing stand as on every such volume. There the call also awaits the row of each other host
-    /// whose live entry holds its enrolled pair ([`takers`]): a designation names no host without that pair, so a
-    /// standby that the named shard's record takes behind the read of `Reconciler::entry_exits` is one of them,
-    /// and an enrollment behind the volume read fails this write's version condition.
+    /// is the awaited standby. On a volume whose record names another shard that names it active, the write can
+    /// also be the last one of that shard's fence, so the call makes that shard's wait beside the one above:
+    /// while no live attach of that shard's owner stands on the volume and the host is unfenced, a listing that
+    /// omits the instance of that shard's standby, as `Reconciler::entry_exits` read the two, or of any other
+    /// host whose live entry holds its enrolled pair ([`takers`]), refuses `Stale` as well, and no reading of the
+    /// caller's ends that wait. A designation names no host without that pair, so a standby that the named
+    /// shard's record takes behind the read of `Reconciler::entry_exits` is one of those hosts, and an
+    /// enrollment behind the volume read fails this write's version condition. The read of the stored record of
+    /// `record`'s shard, with its refusals `Conflict` and `SingleReach` and the error of a failed read, stands on
+    /// such a volume as on every other, ahead of the last listing.
     /// [`ReconcileError::SingleReach`] for a shard record of `Instance` or `Attached` reach, and
     /// [`ReconcileError::Conflict`] if the shard record names another active volume or `awaited` names a host other
     /// than `record`'s standby, each ahead of the volume read.
@@ -2790,7 +2790,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let open: BTreeSet<Host> = hosts
             .filter(|&other| other != witness.host && !held.fenced(other))
             .collect();
-        let own = if open.len() < 2 {
+        let (owner, standby) = if open.len() < 2 {
             let current = self.client.read::<ShardRecord>(Key::Shard(record.shard))?;
             reclaims(current.value(), witness.volume)?;
             let named = current.value().standby;
@@ -2803,10 +2803,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         } else {
             (record.owner, awaited)
         };
-        let fence = other.filter(|other| other.active == witness.volume);
-        let crossed = fence.is_some();
-        let (owner, standby) = fence.map_or(own, |fence| (fence.owner, fence.standby));
         let waits = fence_waits(held, owner, witness.host);
+        // The shard that the volume's record names, where it names the volume active and its fence waits too.
+        let named = other.filter(|named| named.active == witness.volume);
+        let named = named.filter(|named| fence_waits(held, named.owner, witness.host));
         if foreign(held, record.shard) || waits {
             let later = if first.at > second.at { first } else { second };
             if !clear(held, peers, later.instances, instance) {
@@ -2819,8 +2819,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             }
             let newest = listed_last(held, peers, stated, instance, newest)?;
             let unlisted = |standby: Host| standby_awaited(held, standby, &newest);
-            let takers = takers(held, witness.host).filter(|_| crossed);
-            if waits && standby.into_iter().chain(takers).any(unlisted) {
+            let own = standby.filter(|_| waits);
+            let theirs = named
+                .iter()
+                .flat_map(|named| (named.standby.into_iter()).chain(takers(held, witness.host)));
+            if own.into_iter().chain(theirs).any(unlisted) {
                 return Err(ReconcileError::Stale);
             }
         }

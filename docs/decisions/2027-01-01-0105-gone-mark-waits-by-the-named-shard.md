@@ -2,28 +2,30 @@
 
 Where a volume's record names another shard than the one that asks, and
 that shard's record names the volume active, the gone mark of an ended
-entry waits for the row of the named shard's standby. The test is the
-one of the entry of 2026-12-27 named below, asked of the named shard's
-record: while no live attach of that shard's owner stands on the volume
-and the entry's host is unfenced (`fence_waits`), the mark follows a
-newest listing that shows the instance that the live entry of that
-shard's standby binds (`standby_awaited`).
+entry waits for the row of the named shard's standby, beside the wait
+of the asking shard's own test. The named shard's test is the one of
+the entry of 2026-12-27 named below, asked of the named shard's record:
+while no live attach of that shard's owner stands on the volume and the
+entry's host is unfenced (`fence_waits`), the mark follows a newest
+listing that shows the instance that the live entry of that shard's
+standby binds (`standby_awaited`).
 
 - `Reconciler::release_attach`
-  (`crates/kestrike/src/failover/reconcile.rs`) decides by the named
-  shard's record as `Reconciler::entry_exits` read it in the same call,
-  and refuses `Stale` with no write. It adds no read of the store and
-  drops none: where the write can complete the fence it reads the
-  asking shard's stored record as before, whichever record gives the
-  roles. A stored record that names another volume active by then
+  (`crates/kestrike/src/failover/reconcile.rs`) decides that wait by
+  the named shard's record as `Reconciler::entry_exits` read it in the
+  same call, and refuses `Stale` with no write. It adds no read of the
+  store and drops none: where the write can complete the fence it reads
+  the asking shard's stored record as before, for the asking shard's
+  own test. A stored record that names another volume active by then
   refuses `Conflict`, one of `Instance` or `Attached` reach refuses
   `SingleReach`, and a failed read of its key ends the call with its
   error, each ahead of the last listing and with no write. The census
   read of the exit's check, the two settled listings and the last
   listing stand as well.
 - The loop's release step (`ZoneLoop::release` in
-  `crates/kestrike/src/failover/zone_loop/reclaim.rs`) decides by the
-  survey's read of that record and waits `Unlisted` ahead of the call.
+  `crates/kestrike/src/failover/zone_loop/reclaim.rs`) decides that
+  wait by the survey's read of that record and waits `Unlisted` ahead
+  of the call.
 - The plan (`Zone::unwinds` in
   `crates/kestrike/src/failover/zone_loop/plan.rs`) holds a gone mark
   over a volume whose record names another shard in `Plan::mismatched`,
@@ -51,15 +53,19 @@ write replaces and refuses `Stale`; the loop's step judges them on the
 survey's record and listing and waits `Unlisted`, so a host whose row
 stays away costs the asking shard no write of the tick.
 
-Neither asks the asking shard's record for an owner or a standby there:
-a host that it names is awaited only where it is one of those enrolled
-hosts. On such a volume no reading of a lost standby ends the wait: the
-reconciler holds the named shard's record by its own read and holds no
-reading of the caller's for that shard's standby, so a caller that read
-that standby lost cannot be told from one that read an earlier record.
-The named shard's own release of the same entry, which the loop plans
-beside the asking shard's, keeps the end at a lost standby and writes
-the mark.
+The asking shard's own test stands beside these on such a volume, as on
+every other: while no live attach of the asking shard's owner stands on
+the volume, the mark follows a newest listing that shows the instance
+of the asking shard's awaited standby, and that wait ends where the
+loop reads that standby lost, as the entry of 2026-12-27 has it. A mark
+needs all three: the asking shard's test, the named shard's standby and
+the enrolled hosts. For the named shard's wait no reading of a lost
+standby ends it: the reconciler holds the named shard's record by its
+own read and holds no reading of the caller's for that shard's standby,
+so a caller that read that standby lost cannot be told from one that
+read an earlier record. The named shard's own release of the same
+entry, which the loop plans beside the asking shard's, keeps the end at
+a lost standby and writes the mark.
 
 Reason: two shard records can name one volume active where an earlier
 build stored them, and the volume's record names one of them. The shard
@@ -83,14 +89,20 @@ on this road:
   write on such a volume, as before.
 - The entry of 2026-12-27 that opens "The gone mark of an ended entry
   that the takeover fence waits for follows a newest listing that shows
-  the instance the named standby's live entry binds" says that neither
-  site reads the shard that the volume's record names, that the exit
-  over such a volume waits by the asking shard's test, and that no fence
-  runs over such a volume. Those sentences no longer hold where the named
-  shard's record names the volume active. Where it names another volume
-  active, the asking shard's test decides as that entry says. The rest
-  of that entry stands, its end at a lost standby for a volume whose
-  record names the asking shard or no shard included.
+  the instance the named standby's live entry binds" says that the exit
+  over such a volume waits by the asking shard's test: where the step's
+  shard has no live attach of its owner on the volume and its named
+  standby holds a live entry there whose instance the listing omits.
+  That sentence stands on every such volume, with its end at a lost
+  standby: the named shard's wait is made beside it and takes nothing
+  of it away. Two sentences of that entry do not hold where the named
+  shard's record names the volume active: that neither site reads the
+  shard that the volume's record names, and that no fence runs over
+  such a volume, so that the wait protects nothing there. Both sites
+  read that shard's record for its wait, and the fence that the mark
+  can complete is that shard's, as the entry of 2026-12-26 says. Where
+  the named shard's record names another volume active, that entry
+  stands whole. The rest of it stands on every volume.
 
 Limits: on such a volume a lost standby of the named shard, whose live
 entry binds an instance that no listing shows, holds the asking shard's
@@ -107,7 +119,10 @@ census slot with it, until the named shard's own release writes the
 mark or that entry is no longer live. A host whose live entry binds no
 instance has no row to wait for, with an enrolled pair or without, as
 on every volume. The named shard's owner is the one that the call's
-read of that shard's record gives.
+read of that shard's record gives. Where the asking shard's standby is
+gone for good and the loop does not read its host lost, the asking
+shard's mark waits for that row as it does on the main branch: the
+named shard's own release of the entry ends that wait as well.
 The loop's step judges the survey's listing and the survey's read of
 the named shard's record, and the reconciler the newest listing and the
 stored record, so the two can answer differently.
@@ -132,7 +147,9 @@ other, and the two that stand the named shard's standby apart from the
 asking shard's owner;
 `a_gone_write_under_another_shard_s_fence_waits_for_each_enrolled_host_of_the_volume_s_record`
 in the same file, with the designation committed inside the call that
-gives the last listing; the second scene of
+gives the last listing;
+`a_gone_write_under_another_shard_s_name_waits_for_the_asking_shard_s_own_standby_as_well`
+there for the asking shard's own test; the second scene of
 `a_gone_mark_the_fence_waits_for_is_held_out_of_the_steps_under_a_contradicting_statement`
 (`crates/kestrike/src/failover/zone_loop_tests/survey.rs`) for the
 plan; and, in
@@ -140,5 +157,5 @@ plan; and, in
 `another_shard_s_gone_write_waits_on_a_survey_that_omits_the_named_shard_s_standby`
 and
 `another_shard_s_gone_write_is_refused_on_a_last_listing_that_omits_the_named_shard_s_standby`,
-each under three layouts of the roles, and
+each under four layouts of the roles, and
 `a_lost_standby_of_the_named_shard_holds_another_shard_s_gone_write_and_its_own_release_lands`.

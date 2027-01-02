@@ -32,15 +32,20 @@ enum Roles {
     /// As `Apart`, and shard 1's record names no standby, as ahead of a designation: the host that it named
     /// keeps its live, enrolled attach, and the plan holds no designation of shard 1.
     Unnamed,
+    /// Shard 1's owner keeps its live attach and is nominated by nobody, so shard 1's fence waits for no host.
+    /// Shard 2's own owner holds no entry of the volume, and shard 2's record names shard 1's standby as its
+    /// own.
+    Own,
 }
 
 struct Crossed {
     cell: Cell,
+    /// Shard 1's owner, which stands marked under every role but `Roles::Own`.
     marked: Host,
     standby: Host,
     last: Host,
     roles: Roles,
-    /// Shard 2's owner where it is another host than shard 1's standby.
+    /// Shard 2's owner where it holds a live attach of the volume and is another host than shard 1's standby.
     apart: Option<Host>,
 }
 
@@ -62,7 +67,8 @@ impl Crossed {
         let (marked, standby) = (named.owner, named.standby.unwrap());
         let own = cell.shard(LATER).owner;
         let last = free_host(&cell, &[own]);
-        let apart = (roles != Roles::Shared).then_some(own);
+        let apart = matches!(roles, Roles::Apart | Roles::Unnamed).then_some(own);
+        let deposed = roles != Roles::Own;
         let mut census = reconciler_client(cell.store());
         let read = census.read::<Census>(Key::Standbys(ZONE)).unwrap();
         let moved = rehosted(read.value(), shard(LATER), last).unwrap();
@@ -70,9 +76,11 @@ impl Crossed {
         cell.drops = false;
         cell.fixture.owners_serve = false;
         plant_volume(&cell, 1, |held| {
-            let entry = held.events.iter_mut().rfind(|entry| entry.host == marked);
-            entry.unwrap().kind = EventKind::Ended;
-            held.push(EventKind::Detach, marked, ERA).unwrap();
+            if deposed {
+                let entry = held.events.iter_mut().rfind(|entry| entry.host == marked);
+                entry.unwrap().kind = EventKind::Ended;
+                held.push(EventKind::Detach, marked, ERA).unwrap();
+            }
             held.push(EventKind::Attach, last, ERA).unwrap();
             let entry = held.events.last_mut().unwrap();
             (entry.kind, entry.instance) = (EventKind::Ended, Some(instance(last.get())));
@@ -83,13 +91,16 @@ impl Crossed {
             held.shard = Some(shard(1));
         });
         plant_shard_at(&cell, LATER, |record| {
-            (record.active, record.owner) = (volume(1), apart.unwrap_or(standby));
-            record.standby = None;
+            let owner = if roles == Roles::Shared { standby } else { own };
+            (record.active, record.owner) = (volume(1), owner);
+            record.standby = (roles == Roles::Own).then_some(standby);
         });
         if roles == Roles::Unnamed {
             plant_shard_at(&cell, 1, |record| record.standby = None);
         }
-        unlist(&mut cell, marked);
+        if deposed {
+            unlist(&mut cell, marked);
+        }
         if let Some(owner) = apart {
             list(&mut cell, owner);
         }
@@ -120,9 +131,18 @@ impl Crossed {
 
     /// `surveyed` leaves shard 2's release the one step of the plan that can close `last`, holds no step of
     /// shard 1 on shard 2's owner where that host stands apart, and holds no designation of shard 1 where its
-    /// record is to name no standby.
+    /// record is to name no standby. Shard 1's standby reports its nomination under every role but
+    /// `Roles::Own`.
     fn surveyed(&mut self) -> Survey {
+        let nominated = self.roles != Roles::Own;
         let entries = nominating(&self.cell, self.standby);
+        let entries = |number| {
+            if nominated {
+                entries(number)
+            } else {
+                Vec::new()
+            }
+        };
         let mut survey = self.cell.survey_of(entries);
         let own = releases(self.last);
         let (apart, unnamed) = (self.apart, self.roles == Roles::Unnamed);
@@ -256,14 +276,29 @@ fn a_gone_write_of_another_shard_than_the_volume_names_lands_behind_its_last_lis
 /// and a wait that asks for the row of shard 2's owner in the standby's place finds it and writes. Under
 /// `Roles::Unnamed`, shard 1's record names no standby either, and the write waits all the same for the row of
 /// the host whose live attach holds its enrolled pair, the one that shard 1 can name: a wait that takes the
-/// standby from shard 1's record, or asks shard 2's owner, writes.
+/// standby from shard 1's record, or asks shard 2's owner, writes. Under `Roles::Own`, shard 1's fence waits
+/// for nobody, and the write waits by shard 2's own test, as on a volume that names no other shard: its owner
+/// holds no live attach of the volume, and its record names the standby whose row the listing omits. A wait
+/// that asks shard 1's owner and standby in the place of shard 2's writes.
 fn waits_for_the_named_shard_s_standby_row(surveyed: bool, roles: Roles, refusal: Verdict) {
     use crate::failover::zone_loop::evidence::HostEvidence;
     let mut crossed = Crossed::stood(roles);
     let standby = crossed.standby;
     let clean = attachments(&mut crossed.cell).clone();
-    let beside: Vec<String> = crossed.apart.into_iter().map(row).collect();
-    assert_eq!(clean, [&[row(standby)][..], &beside].concat());
+    // The rows that every listing of the case shows: those of the hosts other than the standby that hold a
+    // live attach of the volume.
+    let other = match roles {
+        Roles::Own => Some(crossed.marked),
+        Roles::Shared | Roles::Apart | Roles::Unnamed => crossed.apart,
+    };
+    let beside: Vec<String> = other.into_iter().map(row).collect();
+    let not_standby = |id: &&String| **id != row(standby);
+    let listed: Vec<String> = clean.iter().filter(not_standby).cloned().collect();
+    assert_eq!(listed, beside, "{roles:?}: the rows beside the standby's");
+    assert!(
+        clean.contains(&row(standby)),
+        "{roles:?}: the standby's row"
+    );
     if surveyed {
         let attached = instance(standby.get());
         crossed.cell.fixture.world.detach(volume(1), attached);
@@ -304,14 +339,14 @@ fn waits_for_the_named_shard_s_standby_row(surveyed: bool, roles: Roles, refusal
 
 #[test]
 fn another_shard_s_gone_write_waits_on_a_survey_that_omits_the_named_shard_s_standby() {
-    for roles in [Roles::Shared, Roles::Apart, Roles::Unnamed] {
+    for roles in [Roles::Shared, Roles::Apart, Roles::Unnamed, Roles::Own] {
         waits_for_the_named_shard_s_standby_row(true, roles, Verdict::Wait(Reason::Unlisted));
     }
 }
 
 #[test]
 fn another_shard_s_gone_write_is_refused_on_a_last_listing_that_omits_the_named_shard_s_standby() {
-    for roles in [Roles::Shared, Roles::Apart, Roles::Unnamed] {
+    for roles in [Roles::Shared, Roles::Apart, Roles::Unnamed, Roles::Own] {
         waits_for_the_named_shard_s_standby_row(false, roles, Verdict::Wait(Reason::Moved));
     }
 }

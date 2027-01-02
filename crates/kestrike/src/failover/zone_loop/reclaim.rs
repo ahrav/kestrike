@@ -1380,17 +1380,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .standby
             .filter(|&standby| fenced || !lost(tick.view, standby));
         let unlisted = |standby: Host| standby_awaited(held, standby, survey);
-        // On a volume whose record names another shard that names it active, the fence that this gone mark can
-        // complete is that shard's: its owner decides whether a fence waits, and its standby's row is awaited
-        // whatever that host reads, with the row of each other host whose live entry holds its enrolled pair
-        // (`takers`), as `Reconciler::release_attach` decides on its own reads of the two records.
+        // On a volume whose record names another shard that names it active, this gone mark can also be the last
+        // write of that shard's fence. While that fence waits, by that shard's owner, the row of its standby is
+        // awaited whatever that host reads, with the row of each other host whose live entry holds its enrolled
+        // pair (`takers`), beside the wait of this shard's own fence, as `Reconciler::release_attach` decides on
+        // its own reads of the records.
         let read = |named| super::actuate::records(tick.view, named);
         let named = held.shard.and_then(read).map(|named| named.record);
         let fence = named.filter(|named| named.shard != shard && named.active == volume);
-        let (owner, awaited) = fence.map_or((record.owner, sought), |to| (to.owner, to.standby));
-        let takers = takers(held, host).filter(|_| fence.is_some());
-        let waits = fenced || fence_waits(held, owner, host);
-        if waits && awaited.into_iter().chain(takers).any(unlisted) {
+        let fence = fence.filter(|to| fence_waits(held, to.owner, host));
+        let own = sought.filter(|_| fenced || fence_waits(held, record.owner, host));
+        let theirs = (fence.iter()).flat_map(|to| to.standby.into_iter().chain(takers(held, host)));
+        if own.into_iter().chain(theirs).any(unlisted) {
             return (Verdict::Wait(Reason::Unlisted), None);
         }
         if fenced {
