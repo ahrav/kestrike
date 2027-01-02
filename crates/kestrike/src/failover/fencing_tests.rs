@@ -962,49 +962,118 @@ fn a_fence_pass_with_a_throttled_write_and_a_read_that_returned_no_value_waits_b
     assert_eq!(commits, [2, 2]);
 }
 
-/// Another client rewrites the page with the same value, advancing its commit.
+/// Another client rewrites a page with the same value, behind the read whose version the write names, ahead of each of
+/// the first `takes` writes of a page that reach `store`. With no take left every call passes through.
+struct Taken<S> {
+    store: S,
+    table: Shared,
+    takes: usize,
+}
+
+impl<S> Taken<S> {
+    fn new(store: S, table: Shared, takes: usize) -> Self {
+        Self {
+            store,
+            table,
+            takes,
+        }
+    }
+
+    fn take(&mut self, key: &Key) {
+        if self.takes > 0 && matches!(key, Key::Page(..)) {
+            self.takes -= 1;
+            rewrite(&self.table, *key);
+        }
+    }
+}
+
+impl<S: Store> Store for Taken<S> {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.store.read(key)
+    }
+
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        self.store.read_all(keys)
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.take(key);
+        self.store.write(key, write)
+    }
+
+    fn write_all(&mut self, writes: &[(Key, Write)]) -> Vec<Outcome> {
+        for (key, _) in writes {
+            self.take(key);
+        }
+        self.store.write_all(writes)
+    }
+
+    fn pause(&mut self, us: u64) -> Option<u64> {
+        self.store.pause(us)
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.store.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
+}
+
+/// Another client rewrites the page `key` with the same value, advancing its commit.
+fn rewrite(store: &Shared, key: Key) {
+    use crate::failover::records::CoveragePage;
+    use crate::storage::store::Read;
+    let mut other = client(store);
+    let read: Read<CoveragePage> = other.read(key).unwrap();
+    let same = read.value().clone();
+    other.replace(&read, same).unwrap();
+}
+
+/// The fence of `record`'s first tenure over `store`.
+fn first_tenure_over<S: Store>(record: &ShardRecord, store: S) -> Result<Fencing, FenceRefused> {
+    let session = session_at(record.generation.get(), 0);
+    let mut client = Client::open(store, MemLog::default()).unwrap();
+    Fencing::fenced(&mut client, record, &session, INTERVALS, FENCE_ROUNDS)
+}
+
+/// Another client rewrites the page once ahead of the fence, which then runs under the script `arms`, and once more
+/// ahead of each of the fence's first `takes` writes.
 fn fenced_behind_a_rewrite(
     clock: bool,
     arms: &[Arm],
+    takes: usize,
 ) -> (
     Result<Held, FenceRefused>,
     Vec<usize>,
     Vec<usize>,
     Vec<usize>,
 ) {
-    use crate::failover::records::CoveragePage;
-    use crate::storage::store::Read;
     let record = record_of(1);
     let store = seeded_with(record);
-    let mut other = client(&store);
-    let read: Read<CoveragePage> = other.read(Key::Page(shard(), 0)).unwrap();
-    let same = read.value().clone();
-    other.replace(&read, same).unwrap();
-    let session = session_at(record.generation.get(), 0);
+    rewrite(&store, Key::Page(shard(), 0));
+    schedule(&store, arms);
     let metered = Metered::over(&store, (1_000_000, 1), 10_000);
+    let table = store.clone();
     let outcome = match clock {
-        true => {
-            let mut client = Client::open(metered.clone(), MemLog::default()).unwrap();
-            schedule(&store, arms);
-            Fencing::fenced(&mut client, &record, &session, INTERVALS, FENCE_ROUNDS)
-        }
-        false => {
-            let mut client = client(&store);
-            schedule(&store, arms);
-            Fencing::fenced(&mut client, &record, &session, INTERVALS, FENCE_ROUNDS)
-        }
+        true => first_tenure_over(&record, Taken::new(metered.clone(), table, takes)),
+        false => first_tenure_over(&record, Taken::new(store.clone(), table, takes)),
     };
     let outcome = outcome.map(|fencing| held(&fencing));
     let (writes, waits) = (metered.writes.take(), metered.waits.take());
     (outcome, writes, waits, commits(&store, 1))
 }
 
+/// The other writer rewrites the page once. From the second pass on the store shows this client a version that its own
+/// refused write has proved superseded, which no real store does: the case holds the fence's end and its pace under
+/// such a store. The case below has a writer that a real store can have.
 #[test]
 fn a_page_another_writer_takes_in_six_passes_is_fenced_by_the_seventh_at_a_store_with_a_clock_and_refused_at_one_with_none()
  {
-    let arms = repeated(&[Arm::StaleRead, Arm::Pass], 6);
+    let arms = repeated(&[Arm::StaleCurrentRead, Arm::Pass], 6);
     let own = session_at(record_of(1).generation.get(), 0).get();
-    let (outcome, writes, waits, commits) = fenced_behind_a_rewrite(true, &arms);
+    let (outcome, writes, waits, commits) = fenced_behind_a_rewrite(true, &arms, 0);
     assert_eq!(outcome, Ok(all_fenced(own, 1)));
     assert_eq!(
         (writes, waits),
@@ -1012,15 +1081,38 @@ fn a_page_another_writer_takes_in_six_passes_is_fenced_by_the_seventh_at_a_store
     );
     assert_eq!(commits, [3]);
 
-    let (outcome, _, _, commits) = fenced_behind_a_rewrite(false, &arms);
+    let (outcome, _, _, commits) = fenced_behind_a_rewrite(false, &arms, 0);
     assert_eq!(outcome, Err(FenceRefused::Unresolved { page: 0 }));
     assert_eq!(commits, [2]);
 }
 
+/// A second writer takes the page behind each read of the fence and ahead of its write, six times over, as a store
+/// lets it. The commits are the seeding, the rewrite ahead of the fence, the takes and the fence's own write; with no
+/// clock the fence ends behind four passes, each with its take, and writes nothing.
+#[test]
+fn a_page_another_writer_rewrites_ahead_of_each_of_six_writes_is_fenced_by_the_seventh_at_a_store_with_a_clock_and_refused_at_one_with_none()
+ {
+    let own = session_at(record_of(1).generation.get(), 0).get();
+    let (outcome, writes, waits, commits) = fenced_behind_a_rewrite(true, &[], 6);
+    assert_eq!(outcome, Ok(all_fenced(own, 1)));
+    assert_eq!(
+        (writes, waits),
+        (vec![1; 7], vec![FENCE_PACE_US as usize; 6])
+    );
+    assert_eq!(commits, [1 + 1 + 6 + 1]);
+
+    let (outcome, _, _, commits) = fenced_behind_a_rewrite(false, &[], 6);
+    assert_eq!(outcome, Err(FenceRefused::Unresolved { page: 0 }));
+    assert_eq!(commits, [1 + 1 + 4]);
+}
+
+/// The other writer rewrites the page once. From the second pass on the store shows this client a version that its own
+/// refused write has proved superseded, which no real store does: the case holds the fence's end and its pace under
+/// such a store. The case below has a writer that a real store can have.
 #[test]
 fn a_page_another_writer_takes_in_every_pass_ends_the_fence_refused_one_span_behind_its_start() {
-    let arms = repeated(&[Arm::StaleRead, Arm::Pass], 1_429);
-    let (outcome, writes, waits, commits) = fenced_behind_a_rewrite(true, &arms);
+    let arms = repeated(&[Arm::StaleCurrentRead, Arm::Pass], 1_429);
+    let (outcome, writes, waits, commits) = fenced_behind_a_rewrite(true, &arms, 0);
     assert_eq!(outcome, Err(FenceRefused::Unresolved { page: 0 }));
     assert_eq!(
         (writes, waits),
@@ -1028,6 +1120,20 @@ fn a_page_another_writer_takes_in_every_pass_ends_the_fence_refused_one_span_beh
     );
     assert_eq!(1_429 * (2 * 10_000 + FENCE_PACE_US), FENCE_SPAN_US + 9_000);
     assert_eq!(commits, [2]);
+}
+
+/// A second writer takes the page ahead of every write of the fence, as a store lets it. The commits are the seeding,
+/// the rewrite ahead of the fence and one take a pass.
+#[test]
+fn a_page_another_writer_rewrites_ahead_of_every_write_ends_the_fence_refused_one_span_behind_its_start()
+ {
+    let (outcome, writes, waits, commits) = fenced_behind_a_rewrite(true, &[], usize::MAX);
+    assert_eq!(outcome, Err(FenceRefused::Unresolved { page: 0 }));
+    assert_eq!(
+        (writes, waits),
+        (vec![1; 1_429], vec![FENCE_PACE_US as usize; 1_429])
+    );
+    assert_eq!(commits, [1 + 1 + 1_429]);
 }
 
 #[test]

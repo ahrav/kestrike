@@ -2003,7 +2003,7 @@ fn a_stale_read_at_the_fixture_flip_is_a_regression() {
     let volume = world.owner.as_ref().unwrap().holder.volume;
     world.attach(volume, Attach::Stale, false);
     assert!(matches!(world.poll(), Some(Verdict::Retire(_))));
-    world.store.schedule(Arm::StaleRead);
+    world.store.schedule(Arm::StaleCurrentRead);
     world.flip();
 }
 
@@ -2021,7 +2021,7 @@ fn a_stale_read_at_the_release_is_a_regression() {
         panic!("the stale attach event retires the active volume");
     };
     assert_eq!(world.awaiting, vec![request.clone()]);
-    world.store.schedule(Arm::StaleRead);
+    world.store.schedule(Arm::StaleCurrentRead);
     world.release(&request);
 }
 

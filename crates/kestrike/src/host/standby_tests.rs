@@ -1530,7 +1530,7 @@ fn a_takeover_read_that_withdraws_the_client_ends_the_arm_at_the_next_period() {
             }
             3 => {
                 // The role read passes; the step-1 shard read, the takeover's first, returns the earlier version.
-                for arm in [Arm::Pass, Arm::Pass, Arm::StaleRead] {
+                for arm in [Arm::Pass, Arm::Pass, Arm::StaleCurrentRead] {
                     store.schedule(arm);
                 }
                 Some(witness)

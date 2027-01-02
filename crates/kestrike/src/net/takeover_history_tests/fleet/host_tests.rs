@@ -11453,7 +11453,7 @@ fn a_wait_that_ends_at_a_rerun_exit_no_handoff_scripts_fails_the_credit_by_name(
         fleet.standby_waits();
         assert!(fleet.cells[at].wait_exits.is_empty());
         // The period's volume read passes and its shard read returns the version before the bump.
-        for arm in [Arm::Pass, Arm::StaleRead] {
+        for arm in [Arm::Pass, Arm::StaleCurrentRead] {
             fleet.faults.store.borrow_mut().arm(standby as u32, arm);
         }
         fleet.standby_waits();
@@ -11558,7 +11558,7 @@ fn an_idle_standby_period_that_ends_at_another_exit_than_stopped_ends_its_child_
     fleet.standby_waits();
     assert_eq!(supervised_on(&fleet, at, standby), started);
     // The period's volume read passes and its shard read returns the version before the bump.
-    for arm in [Arm::Pass, Arm::StaleRead] {
+    for arm in [Arm::Pass, Arm::StaleCurrentRead] {
         fleet.faults.store.borrow_mut().arm(standby as u32, arm);
     }
     fleet.standby_waits();
@@ -11637,7 +11637,7 @@ fn a_nominated_period_that_ends_at_its_role_read_ends_its_child_and_its_queued_i
         fleet.standby_waits();
         let waiting = supervised_on(fleet, at, member);
         // The period's volume read passes and its shard read returns the version before the bump.
-        for arm in [Arm::Pass, Arm::StaleRead] {
+        for arm in [Arm::Pass, Arm::StaleCurrentRead] {
             fleet.faults.store.borrow_mut().arm(member as u32, arm);
         }
         let witness = Revalidated {
@@ -11766,7 +11766,7 @@ fn a_witness_runs_no_period_for_a_process_whose_next_incarnation_is_queued_and_t
         commit_shard(fleet, &bumped);
         fleet.standby_waits();
         // The period's volume read passes and its shard read returns the version before the bump.
-        for arm in [Arm::Pass, Arm::StaleRead] {
+        for arm in [Arm::Pass, Arm::StaleCurrentRead] {
             fleet.faults.store.borrow_mut().arm(member as u32, arm);
         }
         let witness = |until_us: u64| Revalidated {
