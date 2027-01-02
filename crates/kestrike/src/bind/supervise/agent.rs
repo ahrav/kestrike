@@ -7,8 +7,7 @@
 //! - ONE-AGENT: [`Sealer::new`] is called once in a supervision, with the host key and the verified
 //!   assignment of the shell's one read. The heartbeat key, the probe key and the report writer's key derive
 //!   from that host key and from no second read of it. The agent's host is the fleet host number of the
-//!   store's one holder (`soak::store::HOST`), read with no store opened, and under a zone link the host
-//!   number of that setting (LINKED); its boot nonce and the writer's
+//!   store's one holder (`soak::store::HOST`), read with no store opened; its boot nonce and the writer's
 //!   are drawn fresh; its start is stamped with the wall clock; its build identity is the running
 //!   executable's; and its instance is the one the host shows of itself (`failover::report::shown_instance`),
 //!   read once here, and none where the host shows none. The gate the agent's constructor takes is made by
@@ -17,8 +16,11 @@
 //!   the key are that directory's lab store's, so two state directories on one host give two writer boots
 //!   of one host number, each under its own directory's key and with its own volume's statuses, and
 //!   neither report is the whole host's.
-//! - LOCAL-ALONE: under a supervision that states no zone link, the agent receives the value the shell took
-//!   from the volume's cell (COUNT-ONCE), the cell's
+//!   NOT KEPT in a lab build whose configuration states a zone link: there the agent's host is the host
+//!   number of that setting (LINKED), under which its heartbeats, its votes and its report's writer stand
+//!   (`zone_tests::the_standby_s_agent_nominates_a_killed_owner_on_two_votes_and_its_child_s_takeover_stops_at_the_fence_check`,
+//!   whose line names each voter by the number its setting states).
+//! - LOCAL-ALONE: the agent receives the value the shell took from the volume's cell (COUNT-ONCE), the cell's
 //!   answer to `StatusCell::unstarted`, the shell's
 //!   notice of a child whose statuses it does not read (LATEST-INSTALLED) and the volume's count of recovery
 //!   attempts (ATTEMPTS-SINCE-BOOT), and no more: no
@@ -32,6 +34,12 @@
 //!   the agent writes no ownership, durability or fencing state. An agent that hears no other host keeps
 //!   no nomination and no peer read time, so its turns give back no message of its own: the shell's
 //!   delivery carries what an agent with a sync gives.
+//!   NOT KEPT in a lab build whose configuration states a zone link: there the agent receives beside it the
+//!   heartbeats and the probe messages of the other hosts of its zone, from its one port, the zone's shard
+//!   records with the directory of the peers file, from the syncs' worker, and a trusted clock at each turn
+//!   whose reading by the supervision's provider says so; its detector runs under the setting's bounds and
+//!   tracks the hosts the records name, and its turns give back heartbeats, probe messages and, for a
+//!   standby whose owner it holds for lost, a nomination (LINKED, CLOCK-SHOWN; the case ONE-AGENT names).
 //! - LINKED: under a supervision that states a zone link (`host::zone_link`), the agent is the host of that
 //!   setting's number and takes part in its zone. Its detector runs under the setting's bounds. Each call of
 //!   [`Sealer::turn`] takes what the agent's one port holds (`port`) and the newest reading of the syncs'
@@ -80,14 +88,16 @@
 //!   (`Outputs::deadline` of `host::agent`), or where that turn named no time. Every other call returns
 //!   behind its first take: the agent has nothing to read and nothing due. So a status is given to the agent
 //!   in the call that took it and waits for no later turn, and the shell's turns between two of the agent's
-//!   cost one take, one test of the notice and one comparison; under a zone link each such turn also takes
-//!   the port and the syncs' place, and a datagram or a reading gives the agent a turn as a status does. The
-//!   agent dates a status's publication from
+//!   cost one take, one test of the notice and one comparison. The agent dates a status's publication from
 //!   its own previous turn,
 //!   which this rule aims to keep within a status period and which a stalled turn of the shell can put
 //!   further back. For a status its child published behind that turn, the ages a heartbeat would carry read
 //!   older than they are, the safe side. A frame that stood in the pipe across that turn, as behind a turn
-//!   that took its bounded reads, reads younger. An agent with no link sends no heartbeat (LOCAL-ALONE).
+//!   that took its bounded reads, reads younger. No heartbeat leaves this agent (LOCAL-ALONE).
+//!   NOT KEPT in a lab build whose configuration states a zone link: there each turn of the shell also takes
+//!   the port and the syncs' place, a datagram or a reading gives the agent a turn as a status does, and the
+//!   turn sends the heartbeats the agent gave back to the hosts its listing states (LINKED;
+//!   `zone_tests::an_owner_that_is_whole_holds_and_nobody_is_nominated`, in which each host hears the others).
 //! - LATEST-INSTALLED: a turn that sealed a report installs its bytes as the report file of the state
 //!   directory the supervisor's record holds (`report::install`). The period is the status period, one
 //!   second, a lab host's working value. The file holds the latest seal alone, and no seal is made for a
@@ -109,7 +119,7 @@
 //!   erased (`Agent::erased`), or until it is older than the restart grace from that turn, whichever comes
 //!   first. A later status of the volume that names a tenure leaves it in place, and so does a later
 //!   final status, whose own entry waits for the report behind the one that carries the kept last status.
-//!   An agent with no link is given no sync, so its latch keeps every final
+//!   This agent is given no sync, so its latch keeps every final
 //!   held status (HELD-RESTART-LATCH of `host::agent`), and each seal carries that status's entry outside
 //!   the freshness rule: for as long as the agent has no evidence of a later child and its record does not
 //!   read emptied (ERASED-ON-RESET), and for up to the
@@ -126,6 +136,15 @@
 //!   succeeded. The once is counted at the return and not at the line's acceptance: where the shell's
 //!   error stream refuses that line, the failure is said no more until an install has succeeded. A failure
 //!   changes no later turn: the next due seal is made and installed as every other.
+//!   NOT KEPT in a lab build whose configuration states a zone link: there the agent is given a sync, and a
+//!   sync that lists no record of the volume's shard, or one at or past the held restart's target that does
+//!   not name this host owner of the volume at the target or one attempt above it, ends the latch, and a
+//!   final held status that arrives under such a sync sets none; a sync never ends the latch while the
+//!   shard's record is older than the restart's read or names this host owner of the volume so, and a later
+//!   child, the restart grace, the emptied record and the agent's end it as they do with no sync
+//!   (HELD-RESTART-LATCH of `host::agent`;
+//!   `host::agent::tests::the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_final_status`,
+//!   a case of the agent: no case of a supervision under a link holds a held restart's entry to its sync).
 //! - ERASED-ON-RESET: a `reset` runs under the owner lock, which stands free between two children of a
 //!   supervisor that runs, and takes no lock of the supervisor. It erases the store and then empties the
 //!   supervisor's record in place. Each call of [`Sealer::turn`] that gives the agent a turn first asks

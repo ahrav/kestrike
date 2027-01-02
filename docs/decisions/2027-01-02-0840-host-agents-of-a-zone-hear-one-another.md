@@ -119,9 +119,17 @@ no store serves on for as long as its child does.
 
 This adds to the entry of 2027-01-02 in
 [decisions](2027-01-02-0525-supervisor-hands-its-child-an-inbox-pipe.md),
-whose pipe carries the nomination, and replaces that entry's sentence that
-the supervisor's agent hears no other host for a lab build whose
-configuration states a zone link.
+whose pipe carries the nomination. It replaces nothing of that entry. Its
+sentence "The supervisor's agent hears no other host and keeps no
+nomination, so its turns give back no message of its own, and LOCAL-ALONE
+of `bind/supervise/agent.rs` holds for what it hears." stands as written.
+NOT KEPT in a lab build whose configuration states a zone link: there the
+agent hears the hosts of its peers file, keeps the nominations of its own
+detector and gives one back for its standby (the case
+`the_standby_s_agent_nominates_a_killed_owner_on_two_votes_and_its_child_s_takeover_stops_at_the_fence_check`
+of `bind/supervise/zone_tests.rs`). The head of
+`bind/supervise/agent.rs` keeps each of its sentences on an agent that
+stands alone as it was written and says the same behind each.
 
 Not shown: every case runs its hosts on one machine over the loopback
 network and one store directory, under a window of 200 ms; no run crossed

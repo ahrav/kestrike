@@ -3989,7 +3989,11 @@ agent, so a longer listing does not by itself stop a nomination: a standby
 suspects itself once three hosts that a record names are silent at one time.
 A zone whose records name fewer than three hosts beside the standby cannot
 bring that standby to suspect itself, and what holds there is the quorum of
-two partitions alone.
+two partitions alone. A person sees to one thing here that no check holds:
+no retired host runs an agent while a zone is at work. The premise above
+counts no retired host, but a standby's detector ranks a retired host behind
+every other prober and can still ask it as its last resort and count its
+vote (`Agent::probers` in `crates/kestrike/src/host/agent.rs`).
 
 An owner whose agent alone is not heard, while its process serves, is named
 as a lost owner is: the standby's agent counts its silence and the votes,
