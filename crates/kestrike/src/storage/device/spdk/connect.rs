@@ -772,10 +772,10 @@ pub(crate) fn only(signal: libc::c_int) -> libc::sigset_t {
     }
 }
 
-/// Whether a containment asked for the terminal's signals to be ignored for good: a hosted runtime ahead of its telling
+/// Whether a containment set the terminal's signals ignored for good: a hosted runtime ahead of its telling
 /// of a containment, a thread ahead of its park, or a
 /// controller supervisor ahead of its exchange. The value stays `true` also where no thread is parked, as behind an
-/// exchange that the controller acknowledged, and where the host turned a change down; no program of this repository
+/// exchange that the controller acknowledged; no program of this repository
 /// that installs the guard starts a controller supervisor. Who installs or restores the action of SIGINT or SIGHUP holds
 /// the lock over it, and leaves the action as it is while the value is `true`.
 static PARKED: Mutex<bool> = Mutex::new(false);
@@ -789,12 +789,12 @@ pub(crate) fn signals_ignored() -> MutexGuard<'static, bool> {
     PARKED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Asks for SIGINT, SIGHUP and SIGQUIT to be ignored for the process, ahead of a hosted runtime's telling of a
+/// Sets SIGINT, SIGHUP and SIGQUIT ignored for the process, ahead of a hosted runtime's telling of a
 /// containment, of a park or of a controller supervisor's
-/// exchange, and sets [`PARKED`]. It reads no result of the three `signal` calls: a change the host turns down leaves
-/// that signal's action as it stood, the latch reads `true` all the same, and the caller goes on. The serving guard's
+/// exchange, and sets [`PARKED`]. It reads no result of the three `signal` calls: the call has no failure for one of
+/// these three numbers with `SIG_IGN`. The serving guard's
 /// install and its drop change neither SIGINT's action nor SIGHUP's while the latch reads `true`. This function, which
-/// reads the latch as well, asks for all three again at each call, also where the latch reads `true`. The call
+/// reads the latch as well, sets all three again at each call, also where the latch reads `true`. The call
 /// allocates nothing: it takes the lock of [`PARKED`], a static's, makes three `signal` calls and returns the lock, so a
 /// caller that takes a lock of its own behind the call holds neither under the other.
 pub(crate) fn ignore_terminal_signals() {

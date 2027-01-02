@@ -77,18 +77,23 @@
  * passes its own. The first line of a containment's notice speaks of a stop
  * in each of the three, and the notice can come while the runtime serves: it
  * shows no start and no stop under way. Ahead of each of the two notices, and
- * where its attempt is skipped, the parking thread asks for the action of
- * SIGINT, SIGHUP and SIGQUIT to be set to ignore for the whole process, over
- * an action the program set. The containment's notice is the parking
- * supervisor's: the controller supervisor writes none, and each thread that
- * asks it asks for the same three changes as its first act, ahead of its
- * exchange with the controller. The library reads no answer to a change:
- * one that the host turns down leaves that signal's action as it stood, and
- * the thread goes on. From a change that was made on, that signal does not
- * end the process and no handler of the program runs for it, behind the
- * controller's acknowledgement as well, until the program changes the
- * action: the library sets none of the three back. SIGTERM keeps the action
- * the program gave it. The polling thread writes
+ * where its attempt is skipped, the parking thread sets the action of SIGINT,
+ * SIGHUP and SIGQUIT to ignore for the whole process, over an action the
+ * program set. From then on none of the three ends the process and no
+ * handler of the program runs for them; SIGTERM keeps the action the program
+ * gave it. Where its supervisor is asked to contain, and where the polling
+ * thread parks for a function in reach, the hosted client sets the three
+ * ahead of telling the containment to any caller, so no start and no stop
+ * returns on that telling while one of the three can end the process. The
+ * containment's notice is the parking supervisor's: the controller
+ * supervisor writes none, and each thread that asks it sets the same three
+ * to ignore as its first act, ahead of its exchange with the controller, so
+ * none of the three ends the process while that exchange waits or behind
+ * the controller's acknowledgement. The library sets none of the three
+ * back. A program that installs a handler for one of them behind that has
+ * changed the action itself, and a thread held later sets the three to
+ * ignore again; a service sets the actions it needs ahead of
+ * kestrike_start. The polling thread writes
  * none of the native libraries' lines: the queue takes a line without a
  * wait or drops and counts it, and a stop waits for that thread and, for at
  * most two seconds, for the queue's; a start that returns
@@ -1118,10 +1123,11 @@ uint32_t kestrike_version(void);
  * line behind the first,
  * `kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends
  * this custody, and none of them proves the device contained`. Ahead of the
- * attempt, and where the attempt is skipped, the thread asks for the action
- * of SIGINT, SIGHUP and SIGQUIT to be set to ignore for the whole process,
- * over an action the program set. It reads no answer to the three changes:
- * one that the host turns down leaves that signal's action as it stood.
+ * attempt, and where the attempt is skipped, the thread sets the action of
+ * SIGINT, SIGHUP and SIGQUIT to ignore for the whole process, over an
+ * action the program set, so none of the three ends the parked process.
+ * It sets the three ahead of telling the containment as well, so the call
+ * returns behind that setting.
  * The device may still
  * reach memory
  * the process hands back at its exit, so the process is to stay alive until
@@ -1133,9 +1139,10 @@ uint32_t kestrike_version(void);
  * the port's stop itself stays unproven, or where a step of the release
  * passed the teardown watchdog's deadline. That binds the process the same
  * way, also where the controller supervisor read its acknowledgement and
- * the release then ran on. Each thread the supervisor holds there first
- * asks for the action of SIGINT, SIGHUP and SIGQUIT to be set to ignore, as
- * kestrike_stop states for its first case.
+ * the release then ran on. The thread that asks the supervisor there first
+ * sets the action of SIGINT, SIGHUP and SIGQUIT to ignore, ahead of the
+ * telling that the call returns on, as kestrike_stop states for its first
+ * case.
  *
  * Returns KESTRIKE_REFUSED for a record that holds, beside a count or a
  * length above zero, a null list or path or a list off its element's
@@ -1187,7 +1194,9 @@ int32_t kestrike_start(const kestrike_config *config,
  * thread tells the containment and parks because the network function
  * could not be shown stopped, its bus mastering off and no request of its
  * own pending, behind a release with no proven stop of the port, or where
- * the polling thread unwound outside a turn and shows no release. The
+ * the polling thread unwound outside a turn and shows no release. In these
+ * two cases the parking thread sets the action of SIGINT, SIGHUP and SIGQUIT
+ * to ignore for the whole process, as the head of this file states. The
  * third is a turn's unwind: a turn of the polling thread's request driver
  * panicked, and the polling thread caught the unwind and contained the
  * runtime, with no supervisor asked and no thread parked. Its release
@@ -1198,20 +1207,19 @@ int32_t kestrike_start(const kestrike_config *config,
  * Behind each the process stays alive until the host or the device is
  * confirmed contained from outside.
  *
- * In the first two cases the held thread first asks for the action of
- * SIGINT, SIGHUP and SIGQUIT to be set to ignore for the whole process, as
- * the head of this file states: a thread that parks ahead of its notice,
- * and a thread that asks the controller supervisor ahead of its exchange,
- * where it then waits for the acknowledgement with no bound. A change the
- * host turns down leaves that signal's action as it stood. The library
+ * In the first two cases the three are set to ignore ahead of the telling
+ * that the call returns on, so the call returns with none of the three able
+ * to end the process: by the thread that asks the supervisor, as its first
+ * act, ahead of the parking supervisor's notice and ahead of the controller
+ * supervisor's exchange, where it then waits for the acknowledgement with
+ * no bound, and by the polling thread ahead of its own park. The library
  * sets none of the three back, behind the controller's acknowledgement
- * either. The third case changes no action by itself. The call can return
- * ahead of the held thread's act, and its report reads the same in all
- * three cases, so a program does not read the three actions off a stop's
- * report: it sets the actions it needs ahead of kestrike_start. A program
+ * either. The third case changes no action by itself, and the call's
+ * report reads the same in all three cases, so a service sets the actions
+ * it needs ahead of kestrike_start. A program
  * that wants a handler for one of the three behind a contained return
- * installs it again itself, and a thread held later asks for the three to
- * be ignored again; SIGTERM keeps the action the program gave it in every
+ * installs it again itself, and a thread held later sets the three to
+ * ignore again; SIGTERM keeps the action the program gave it in every
  * case.
  *
  * A program ends through this call: the library stops no runtime at the
