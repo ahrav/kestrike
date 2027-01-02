@@ -49,7 +49,8 @@ const WITHIN: Duration = Duration::from_secs(10);
 /// # Panics
 ///
 /// `started` panics where, at the deadline, the program has not ended or one of its two streams is still
-/// open. It kills the program and reaps it first, and the message names `words`.
+/// open, and where a stream or the program's end does not read. It kills the program and reaps it first, and
+/// the message names `words`.
 #[expect(
     clippy::disallowed_methods,
     reason = "the wait for the built program's process, which runs on the host and outside the simulation, is bounded with host time, and a thread of the host reads each of its streams"
@@ -60,10 +61,11 @@ fn started(words: &[&str]) -> Output {
     program.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = program.spawn().expect("kestrike-measure starts");
     let end = Instant::now() + WITHIN;
-    let past = |child: &mut Child| -> ! {
+    let stopped = |child: &mut Child, why: &str| -> ! {
         let killed = child.kill().and_then(|()| child.wait());
-        panic!("kestrike-measure {words:?} ran past {WITHIN:?} and was killed: {killed:?}")
+        panic!("kestrike-measure {words:?} {why} and was killed: {killed:?}")
     };
+    let past = format!("ran past {WITHIN:?}");
     let (sender, streams) = mpsc::channel();
     let read = |at: usize, stream: Option<Box<dyn Read + Send>>| {
         let (sender, mut stream) = (sender.clone(), stream.expect("a pipe of the program"));
@@ -78,16 +80,24 @@ fn started(words: &[&str]) -> Output {
     let mut written = [Vec::new(), Vec::new()];
     for _ in 0..written.len() {
         let left = end.saturating_duration_since(Instant::now());
-        let Ok((at, whole)) = streams.recv_timeout(left) else {
-            past(&mut child)
-        };
-        written[at] = whole.expect("the program's stream is read");
+        match streams.recv_timeout(left) {
+            Ok((at, Ok(whole))) => written[at] = whole,
+            Ok((_, Err(error))) => stopped(
+                &mut child,
+                &format!("gave a stream that does not read: {error}"),
+            ),
+            Err(_) => stopped(&mut child, &past),
+        }
     }
     let status = loop {
-        match child.try_wait().expect("the program's end is read") {
-            Some(status) => break status,
-            None if Instant::now() < end => thread::sleep(Duration::from_millis(5)),
-            None => past(&mut child),
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < end => thread::sleep(Duration::from_millis(5)),
+            Ok(None) => stopped(&mut child, &past),
+            Err(error) => stopped(
+                &mut child,
+                &format!("has an end that does not read: {error}"),
+            ),
         }
     };
     let [stdout, stderr] = written;
