@@ -4,6 +4,7 @@ macro_rules! unit_test {
     ($($test:tt)*) => { $crate::cell_unit_test! { $($test)* } };
 }
 
+mod ask_worker;
 pub(super) mod authority;
 mod authority_tests;
 pub(super) mod boundary;

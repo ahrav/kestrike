@@ -1,27 +1,30 @@
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant as Reading};
 
+use super::super::cell::channel::{Call, Replied};
 use super::super::cell::commands::{Put, put};
 use super::super::cell::exercise::{DISK, fill, record_name};
 use super::super::cell::measure::Stopped;
 use super::super::cell::ops::{Op, Outcome, Request};
 use super::super::cell::owner::Opened;
+use super::super::cell::pattern::Act;
 use super::super::cell::sim::Sim;
 use super::commands_tests::{
     Clocked, Held, KEYS, Raised, SPAN, acts, asked, based, delta_region, header, ledger, opening,
     remote, unhooked,
 };
 use super::instants::{
-    ASK_PERIOD_US, ASKED, Armed, BETWEEN, Flight, Given, Instant, LISTED, MAX_PACE_MS, Record,
-    Reuse, Turn, Watch, ask, earlier, given_late, ordering, same_stream, turned, watching,
+    ASK_PERIOD_US, ASKED, Armed, Ask, BETWEEN, Flight, Given, Instant, LISTED, LOOKING,
+    MAX_PACE_MS, Record, Reuse, Turn, WATCH, WORKERS, Watch, ask, earlier, given_late, ordering,
+    same_stream, turned, watching,
 };
 use super::ops::{Counts, Link, PLANT, Plant};
-use super::owner::Tenured;
-use super::owner_tests::{Doubled, Paced, PacedTicks, Run, rig, shape, tenured_by};
+use super::owner::{LANE_ENDS, Publisher, Tenured, WINDOW_US};
+use super::owner_tests::{Doubled, Leapt, Paced, PacedTicks, Run, rig, shape, tenured_by};
 use super::pass::{Order, Pass, Removal, Stage as PassStage};
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::failover::records::NamedCheckpoint;
@@ -137,7 +140,6 @@ fn still(storage: &Storage<TestPlatform>, acts: Counts, held_invalidations: usiz
         held_invalidations,
         ending: false,
         stopped: &|| false,
-        dir: Path::new("/"),
         publish: &|_, _| unreachable!("a turn that publishes nothing"),
         refused: &|| false,
     }
@@ -216,7 +218,8 @@ fn a_lane_at_its_instant_unwinds_at_an_earlier_end_and_at_the_drop_of_the_pass_i
 }
 
 /// The watch of an armed tenure, turned by the case, with the seam's hook asked for the pass at `walk-done`. The
-/// word names what comes across the owner's answers.
+/// word names what comes across the owner's answers. The worker writes the hold's record as it writes each answer: a
+/// turn that wrote one itself would end the case at its publisher.
 #[test]
 fn a_release_ends_a_recorded_hold_once_behind_its_published_answer_and_on_no_ending_turn() {
     for across in ["nothing", "an earlier failure", "a failure", "a stop"] {
@@ -228,24 +231,25 @@ fn a_release_ends_a_recorded_hold_once_behind_its_published_answer_and_on_no_end
         let park = Box::new(|| panic!("a hold of the pass parks no owner"));
         let _watching = watching(Watch::of(&dir, &base, (1, KEYS), instant, park).unwrap());
         let hook = PASS_HOOK.get().unwrap();
-        let (now, failing, ending) = (Cell::new(0), Cell::new(false), Cell::new(false));
-        let (stops, stopping) = (Cell::new(false), Cell::new(false));
-        let stopped = || stopping.get();
-        let publish = |name: &str, bytes: &[u8]| {
-            stopping.set(stops.get());
-            match failing.get() {
+        let (now, ending) = (Cell::new(0), Cell::new(false));
+        let flags: Arc<[AtomicBool; 3]> = Arc::default();
+        let planted = Arc::clone(&flags);
+        employ(&dir, move |dir, name, bytes| {
+            let [failing, stops, stopping] = &*planted;
+            stopping.store(stops.load(Ordering::Acquire), Ordering::Release);
+            match failing.load(Ordering::Acquire) {
                 true => Err(std::io::Error::other("planted")),
-                false => super::super::cell::state::publish(&dir, name, bytes),
+                false => super::super::cell::state::publish(dir, name, bytes),
             }
-        };
+        });
+        let [failing, stops, stopping] = &*flags;
+        let stopped = || stopping.load(Ordering::Acquire);
         let look = || {
             now.set(now.get() + ASK_PERIOD_US);
-            turned(|| Turn {
+            driven(|| Turn {
                 now_us: now.get(),
                 ending: ending.get(),
                 stopped: &stopped,
-                dir: &dir,
-                publish: &publish,
                 ..still(&storage, Counts::default(), 0)
             });
             Record::read(&dir, &base, 1).unwrap().expect("a record")
@@ -257,10 +261,10 @@ fn a_release_ends_a_recorded_hold_once_behind_its_published_answer_and_on_no_end
         assert_eq!(look().ask, Some(start));
         assert!(!hook(Some(Point::Idle), named_first()));
         if across == "an earlier failure" {
-            failing.set(true);
+            failing.store(true, Ordering::Release);
             order(Order::Release);
             look();
-            failing.set(false);
+            failing.store(false, Ordering::Release);
             assert!(held());
             look();
             look();
@@ -284,10 +288,10 @@ fn a_release_ends_a_recorded_hold_once_behind_its_published_answer_and_on_no_end
         assert_eq!(look().ask, Some(early), "no order is taken");
         assert!(held());
         ending.set(false);
-        failing.set(across == "a failure");
-        stops.set(across == "a stop");
+        failing.store(across == "a failure", Ordering::Release);
+        stops.store(across == "a stop", Ordering::Release);
         let record = look();
-        failing.set(false);
+        failing.store(false, Ordering::Release);
         look();
         let expected = match across {
             "a failure" => (Some(early), Some(PassStage::WalkDone), true),
@@ -1871,6 +1875,16 @@ fn an_act_acknowledged_ahead_of_its_journal_block_s_write_is_owed_once_the_block
 #[test]
 fn a_turn_with_no_watch_builds_no_view_and_the_serving_turn_reads_the_watch_once() {
     super::instants::turned(|| unreachable!("no watch is installed on this thread"));
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    WORKERS.set(0);
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, Run::of(1));
+    assert_eq!(
+        (tenured.open, WORKERS.get()),
+        (Opened::Cold, 0),
+        "a tenure with no watch starts no worker"
+    );
     let source = include_str!("owner.rs");
     let call = "super::instants::turned(";
     assert_eq!(source.matches(call).count(), 1);
@@ -2134,35 +2148,94 @@ fn an_act_is_owed_once_every_block_below_its_journal_end_is_written() {
     );
 }
 
+/// `employ` gives the calling thread's watch a worker that writes each record by `publish`, and that ends with the
+/// watch.
+pub(super) fn employ(
+    dir: &Path,
+    publish: impl Fn(&Path, &str, &[u8]) -> std::io::Result<()> + Send + 'static,
+) {
+    let at = dir.to_owned();
+    let publish = move |name: &str, bytes: &[u8]| publish(&at, name, bytes);
+    let worker = WATCH.with_borrow_mut(|watch| {
+        let watch = watch.as_mut().expect("a watch on this thread");
+        watch.worked(dir, publish)
+    });
+    std::thread::spawn(worker);
+}
+
+/// `driven` runs one turn of the thread's watch, and the same turn again while the watch waits for its worker. So
+/// one call gives a due look its outcome, and an ask that the look finds its answer.
+pub(super) fn driven<'t>(turn: impl Fn() -> Turn<'t>) {
+    let begun = Reading::now();
+    turned(&turn);
+    while WATCH.with_borrow(|watch| watch.as_ref().is_some_and(Watch::awaits)) {
+        assert!(begun.elapsed() < SPAN, "the worker gives no outcome");
+        std::thread::yield_now();
+        turned(&turn);
+    }
+}
+
+type Writes = Box<dyn Fn(&str, &[u8]) -> std::io::Result<()>>;
+
 /// Tests use `Handed` to drive tenure turns manually against owner-fixture storage.
 struct Handed<'h> {
     storage: &'h Storage<TestPlatform>,
     dir: &'h Path,
     of: (u64, u64),
     published: Cell<u32>,
+    publish: Writes,
+    /// How many publications the turns and the worker tried.
+    tried: Arc<AtomicU32>,
 }
 
-impl Handed<'_> {
-    fn turn(&self, now_us: u64, acts: Counts, report: VolumeReport) {
-        let publish = |name: &str, bytes: &[u8]| {
-            self.published.set(self.published.get() + 1);
-            super::super::cell::state::publish(self.dir, name, bytes)
+impl<'h> Handed<'h> {
+    fn over(storage: &'h Storage<TestPlatform>, dir: &'h Path, of: (u64, u64)) -> Self {
+        Self::behind(storage, dir, of, || ())
+    }
+
+    /// `behind` runs `ahead` on the worker's thread ahead of each of its publications.
+    fn behind(
+        storage: &'h Storage<TestPlatform>,
+        dir: &'h Path,
+        of: (u64, u64),
+        ahead: impl Fn() + Send + 'static,
+    ) -> Self {
+        let tried = Arc::new(AtomicU32::new(0));
+        let counting = || {
+            let tried = Arc::clone(&tried);
+            move |dir: &Path, name: &str, bytes: &[u8]| {
+                tried.fetch_add(1, Ordering::AcqRel);
+                super::super::cell::state::publish(dir, name, bytes)
+            }
         };
-        turned(|| Turn {
-            now_us,
-            acts,
-            report,
-            table_commands: 0,
-            capture_lost: (LostTries::default(), 0),
-            storage: self.storage,
-            session: self.of.1,
-            held_invalidations: 0,
-            ending: false,
-            stopped: &|| false,
-            dir: self.dir,
-            publish: &publish,
-            refused: &|| false,
+        let (publish, here, at) = (counting(), counting(), dir.to_owned());
+        employ(dir, move |dir, name, bytes| {
+            ahead();
+            publish(dir, name, bytes)
         });
+        Self {
+            storage,
+            dir,
+            of,
+            published: Cell::new(0),
+            publish: Box::new(move |name, bytes| here(&at, name, bytes)),
+            tried,
+        }
+    }
+
+    fn at(&self, now_us: u64, acts: Counts, report: VolumeReport) -> Turn<'_> {
+        Turn {
+            now_us,
+            report,
+            session: self.of.1,
+            publish: &*self.publish,
+            ..still(self.storage, acts, 0)
+        }
+    }
+
+    fn turn(&self, now_us: u64, acts: Counts, report: VolumeReport) {
+        driven(|| self.at(now_us, acts, report));
+        self.published.set(self.tried.load(Ordering::Acquire));
     }
 
     fn record(&self) -> Option<Record> {
@@ -2211,12 +2284,7 @@ fn the_ranges_of_a_fill_in_flight_leave_out_an_extent_held_when_it_was_taken_and
     let held = Some(Instant::PayloadWrite);
     let watch = Watch::of(&dir, &base, (1, 2), held, park).unwrap();
     let _watching = watching(watch);
-    let tenure = Handed {
-        storage: &storage,
-        dir: &dir,
-        of: (1, (7 << 32) + 1),
-        published: Cell::new(0),
-    };
+    let tenure = Handed::over(&storage, &dir, (1, (7 << 32) + 1));
     let refill = Request {
         op: Op::Fill,
         key: 1,
@@ -2343,12 +2411,7 @@ fn an_answer_of_a_tenure_with_no_held_instant_armed_names_no_range_of_the_fill_i
         publish(&storage, &mut device, &object(1), 16, &[7; 4096]);
         let watch = Watch::of(&dir, &base, (1, keys), instant, Box::new(|| ())).unwrap();
         let _watching = watching(watch);
-        let tenure = Handed {
-            storage: &storage,
-            dir: &dir,
-            of: (1, (7 << 32) + 1),
-            published: Cell::new(0),
-        };
+        let tenure = Handed::over(&storage, &dir, (1, (7 << 32) + 1));
         let idle = VolumeReport::default();
         // The wire takes the refill on this turn, beside one resident extent.
         tenure.turn(ASK_PERIOD_US, taken, idle);
@@ -2433,7 +2496,6 @@ fn an_armed_hold_reads_the_tenure_s_stop_once_on_the_turn_that_parks_and_on_no_t
             held_invalidations: 0,
             ending: false,
             stopped: &stopped,
-            dir: &dir,
             publish: &publish,
             refused: &|| false,
         });
@@ -2481,12 +2543,7 @@ fn the_watch_looks_for_an_ask_once_in_the_ask_period_of_the_turn_clock() {
     let storage = crate::storage::owner_fixture::storage(8);
     let watch = Watch::of(&dir, &base, (1, KEYS), None, Box::new(|| ())).unwrap();
     let _watching = watching(watch);
-    let tenure = Handed {
-        storage: &storage,
-        dir: &dir,
-        of: (1, (7 << 32) + 1),
-        published: Cell::new(0),
-    };
+    let tenure = Handed::over(&storage, &dir, (1, (7 << 32) + 1));
     let answered = |now_us: u64| {
         tenure.turn(now_us, Counts::default(), VolumeReport::default());
         let answer = tenure.record().and_then(|record| record.ask);
@@ -2666,12 +2723,7 @@ fn a_suffix_hold_waits_while_the_sealed_block_is_queued_beside_another_metadata_
     let held = Some(Instant::SuffixWrite);
     let watch = Watch::of(&dir, &base, (1, 2), held, park).unwrap();
     let _watching = watching(watch);
-    let tenure = Handed {
-        storage: &storage,
-        dir: &dir,
-        of: (1, (7 << 32) + 1),
-        published: Cell::new(0),
-    };
+    let tenure = Handed::over(&storage, &dir, (1, (7 << 32) + 1));
     let armed = Counts {
         taken: 1,
         acked: 1,
@@ -2751,12 +2803,7 @@ fn a_failed_payload_write_is_none_outstanding_and_a_suffix_hold_waits_for_a_bloc
         let park = Box::new(move || parking.set(parking.get() + 1));
         let watch = Watch::of(&dir, &base, (1, 2), Some(instant), park).unwrap();
         let _watching = watching(watch);
-        let tenure = Handed {
-            storage: &storage,
-            dir: &dir,
-            of: (1, (7 << 32) + 1),
-            published: Cell::new(0),
-        };
+        let tenure = Handed::over(&storage, &dir, (1, (7 << 32) + 1));
         let [ended, outstanding] = reports;
         tenure.turn(ASK_PERIOD_US, armed, ended);
         let waited = (parks.get(), tenure.published.get(), tenure.record());
@@ -2856,12 +2903,7 @@ fn a_tenure_behind_an_earlier_start_counts_the_recorded_ranges_under_its_own_res
     {
         let watch = Watch::of(&dir, &base, (1, KEYS), None, Box::new(|| ())).unwrap();
         let _watching = watching(watch);
-        let tenure = Handed {
-            storage: &storage,
-            dir: &dir,
-            of: (1, first),
-            published: Cell::new(0),
-        };
+        let tenure = Handed::over(&storage, &dir, (1, first));
         assert_eq!(ask(&dir, &base, 1), Ok(1));
         tenure.turn(ASK_PERIOD_US, Counts::default(), VolumeReport::default());
         let record = tenure.record().expect("the answer of start 1");
@@ -2880,12 +2922,7 @@ fn a_tenure_behind_an_earlier_start_counts_the_recorded_ranges_under_its_own_res
     let held = Some(Instant::PayloadWrite);
     let watch = Watch::of(&dir, &base, (2, KEYS), held, park).unwrap();
     let _watching = watching(watch);
-    let tenure = Handed {
-        storage: &storage,
-        dir: &dir,
-        of: (2, own),
-        published: Cell::new(0),
-    };
+    let tenure = Handed::over(&storage, &dir, (2, own));
     let writing = VolumeReport {
         writes_submitted: 1,
         ..VolumeReport::default()
@@ -3058,7 +3095,6 @@ fn a_hold_and_an_answer_count_as_owed_an_act_whose_acknowledgment_s_own_try_foun
             held_invalidations: 0,
             ending: false,
             stopped: &|| false,
-            dir: &dir,
             publish: &publish,
             refused: &|| false,
         };
@@ -3069,8 +3105,13 @@ fn a_hold_and_an_answer_count_as_owed_an_act_whose_acknowledgment_s_own_try_foun
         let record = match held {
             None => {
                 assert_eq!(ask(&dir, &base, 1), Ok(1));
-                watch.asked(&turn);
-                Record::read(&dir, &base, 1).unwrap().expect("the answer")
+                let standing = Ask::read(&dir, &base, 1).unwrap().expect("the ask");
+                let at = dir.clone();
+                std::thread::spawn(watch.worked(&dir, move |name, bytes| {
+                    super::super::cell::state::publish(&at, name, bytes)
+                }));
+                watch.answer(&turn, &standing);
+                answered(&dir, 1, 1).expect("the answer")
             }
             Some(_) => {
                 assert!(watch.hold(&turn), "the watch holds at the payload write");
@@ -3149,8 +3190,9 @@ fn an_answer_states_the_gates_failed_tries_and_the_capture_mutex_s_lost_tries_of
     let pool = storage.pool().telemetry();
     pool.failed_tries.store(3, Ordering::Relaxed);
     (shard_control(&storage).failed_tries).store(5, Ordering::Relaxed);
-    let mut watch = Watch::of(&dir, &base, (1, 2), None, Box::new(|| ())).unwrap();
-    let publish = |name: &str, bytes: &[u8]| super::super::cell::state::publish(&dir, name, bytes);
+    let watch = Watch::of(&dir, &base, (1, 2), None, Box::new(|| ())).unwrap();
+    let _watching = watching(watch);
+    employ(&dir, super::super::cell::state::publish);
     let lane = LostTries {
         sample: 1,
         continuation: 2,
@@ -3159,30 +3201,16 @@ fn an_answer_states_the_gates_failed_tries_and_the_capture_mutex_s_lost_tries_of
         placement: 5,
         open: 6,
     };
-    let turn = Turn {
+    let turn = || Turn {
         now_us: ASK_PERIOD_US,
-        acts: Counts {
-            taken: 0,
-            acked: 0,
-            flight: None,
-        },
-        report: VolumeReport::default(),
-        table_commands: 0,
         capture_lost: (lane, 7),
-        storage: &storage,
-        session: (7 << 32) + 1,
-        held_invalidations: 0,
-        ending: false,
-        stopped: &|| false,
-        refused: &|| false,
-        dir: &dir,
-        publish: &publish,
+        ..still(&storage, Counts::default(), 0)
     };
     assert_eq!(ask(&dir, &base, 1), Ok(1));
-    // The answer is written while the case holds the pool gate: a read of the gate's count that waited on the
-    // gate, as the pool's report does for its ledger, would not return.
+    // The answer is taken and written while the case holds the pool gate: a read of the gate's count that waited on
+    // the gate, as the pool's report does for its ledger, would not return.
     let gate = storage.pool().try_lock_quiet().expect("a free pool gate");
-    watch.asked(&turn);
+    driven(turn);
     gate.release();
     let record = Record::read(&dir, &base, 1).unwrap().expect("the answer");
     let stated = Tries {
@@ -3260,4 +3288,237 @@ fn the_point_s_variable_names_one_of_ten_points_and_stands_beside_no_instant() {
         let admits = format!("KESTRIKE_CELL_POINT: it admits one of {listed}");
         assert_eq!(refused, admits, "{word:?}");
     }
+}
+
+/// A case's barrier: a caller of `hold` waits until `open`.
+#[derive(Default)]
+struct Barrier {
+    reached: AtomicBool,
+    open: AtomicBool,
+}
+
+impl Barrier {
+    fn hold(&self) {
+        self.reached.store(true, Ordering::Release);
+        while !self.open.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn reached(&self) -> Result<(), String> {
+        let begun = Reading::now();
+        while !self.reached.load(Ordering::Acquire) {
+            if begun.elapsed() > SPAN {
+                return Err("nothing came to the barrier".to_owned());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    }
+}
+
+/// `beside` runs start 1 under a watch of no instant while `client` runs beside it, and then stops it. `client` is
+/// given the microseconds by which the serving clock stands ahead of the paced one.
+fn beside<T: Send>(
+    setup: &Setup,
+    publish: &Publisher<'_>,
+    client: impl FnOnce(&AtomicU64) -> Result<T, String> + Send,
+) -> (Tenured, Result<T, String>) {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let watch = Watch::of(&dir, &base, (1, KEYS), None, Box::new(|| ())).unwrap();
+    let _watching = watching(watch);
+    let (requested, ahead) = (AtomicBool::new(false), Arc::new(AtomicU64::new(0)));
+    std::thread::scope(|threads| {
+        let client = threads.spawn(|| {
+            let _requested = Raised(&requested);
+            client(&ahead)
+        });
+        let turns = PacedTicks::default();
+        let run = Run {
+            pattern: super::commands::counted(&acts()),
+            requested: Some(&requested),
+            stops_at_open: false,
+            publish,
+            serving_clock: &|| Box::new(Leapt(Paced::default(), Arc::clone(&ahead))),
+            ticks_ns: &|| turns.read(),
+            ..Run::of(1)
+        };
+        let tenured = tenured_by(&mut rig, &mut Doubled::new(), setup, run);
+        (tenured, client.join().unwrap())
+    })
+}
+
+/// `serves` fills the pattern's first key, which the owner acknowledges once it picked the write's completion. It then
+/// leads the serving clock past one window, by half of the double's Report timeout at a time, and behind each step
+/// reads the key as a hit: each Report comes inside its timeout, and only one that the owner applied keeps the reads
+/// served past the window that stood at the call.
+fn serves(dir: &Path, ahead: &AtomicU64) -> Result<(), String> {
+    let acts = acts();
+    let first = acts.steps().next().expect("a first fill");
+    let mut remote = remote(dir)?;
+    let filled = remote.call(asked(&acts, first))?.replied;
+    if filled != Replied::Acked {
+        return Err(format!("the fill: {filled:?}"));
+    }
+    let (read, step) = (
+        Act {
+            op: Op::Get,
+            ..first
+        },
+        500_000,
+    );
+    for _ in 0..=WINDOW_US / step {
+        ahead.fetch_add(step, Ordering::AcqRel);
+        match remote.call(asked(&acts, read))?.replied {
+            Replied::Hit { .. } => {}
+            other => return Err(format!("a read behind {ahead:?} us: {other:?}")),
+        }
+    }
+    Ok(())
+}
+
+/// The wrong form reads the ask on the thread that serves, or waits there for the worker's look: the fill then gets no
+/// reply ahead of the barrier's release.
+#[test]
+fn a_look_that_the_state_directory_holds_up_keeps_back_no_completion_and_no_report() {
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let barrier = Arc::new(Barrier::default());
+    let held = Arc::clone(&barrier);
+    LOOKING.set(Some(Box::new(move || held.hold())));
+    WORKERS.set(0);
+    let (tenured, client) = beside(&setup, &put, |ahead| {
+        let _open = Raised(&barrier.open);
+        barrier.reached()?;
+        let number = ask(&dir, &base, 1)?;
+        serves(&dir, ahead)?;
+        let unanswered = Record::read(&dir, &base, 1)?.is_none();
+        barrier.open.store(true, Ordering::Release);
+        Ok((unanswered, answered(&dir, 1, number)?.acked))
+    });
+    assert_eq!(client, Ok((true, 1)), "{tenured:?}");
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    assert_eq!(WORKERS.get(), 1, "the tenure's one worker");
+}
+
+/// The wrong form publishes the answer on the thread that serves, or waits there for its outcome: the fill then gets no
+/// reply ahead of the barrier's release. The second ask comes while the worker has the first answer, and its own states
+/// the fill, which a text that was kept from the first turn would leave out.
+#[test]
+fn an_answer_that_the_state_directory_holds_up_keeps_back_no_completion_and_no_report() {
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let (barrier, texts) = (Barrier::default(), Mutex::new(Vec::new()));
+    let publish = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
+        if name == "cell-instant.1" {
+            texts.lock().unwrap().push(bytes.to_vec());
+            barrier.hold();
+        }
+        put(dir, name, bytes, form)
+    };
+    let (tenured, client) = beside(&setup, &publish, |ahead| {
+        let _open = Raised(&barrier.open);
+        ask(&dir, &base, 1)?;
+        barrier.reached()?;
+        let second = ask(&dir, &base, 1)?;
+        serves(&dir, ahead)?;
+        let unanswered = Record::read(&dir, &base, 1)?.is_none();
+        barrier.open.store(true, Ordering::Release);
+        answered(&dir, 1, second)?;
+        Ok(unanswered)
+    });
+    assert_eq!(client, Ok(true), "{tenured:?}");
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    let texts = texts.into_inner().unwrap();
+    let stated = texts.iter().map(|text| {
+        let record: Record = serde_json::from_slice(text.trim_ascii_end()).unwrap();
+        (record.ask, record.acked)
+    });
+    assert_eq!(stated.collect::<Vec<_>>(), [(Some(1), 0), (Some(2), 1)]);
+}
+
+/// The wrong form holds beside the answer that the worker writes: the two share the record's name, so the answer could
+/// take the place of the record that the owner parked behind.
+#[test]
+fn a_hold_waits_for_the_answer_that_the_worker_has_and_leaves_the_record_that_stands() {
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let storage = crate::storage::owner_fixture::storage(8);
+    let parks = Rc::new(Cell::new(0));
+    let parking = Rc::clone(&parks);
+    let park = Box::new(move || parking.set(parking.get() + 1));
+    let held = Some(Instant::PayloadWrite);
+    let _watching = watching(Watch::of(&dir, &base, (1, 2), held, park).unwrap());
+    let barrier = Arc::new(Barrier::default());
+    let holding = Arc::clone(&barrier);
+    let tenure = Handed::behind(&storage, &dir, (1, OWN), move || holding.hold());
+    let armed = Counts {
+        taken: 1,
+        acked: 1,
+        flight: None,
+    };
+    let idle = VolumeReport::default();
+    let writing = VolumeReport {
+        writes_submitted: 1,
+        ..idle
+    };
+    let turns_until = |report: VolumeReport, done: &dyn Fn() -> bool| {
+        let begun = Reading::now();
+        while !done() {
+            assert!(begun.elapsed() < SPAN, "{report:?}");
+            turned(|| tenure.at(ASK_PERIOD_US, armed, report));
+        }
+    };
+    assert_eq!(ask(&dir, &base, 1), Ok(1));
+    turns_until(idle, &|| barrier.reached.load(Ordering::Acquire));
+    for _ in 0..3 {
+        turned(|| tenure.at(ASK_PERIOD_US, armed, writing));
+    }
+    assert_eq!((parks.get(), tenure.record()), (0, None));
+    barrier.open.store(true, Ordering::Release);
+    turns_until(writing, &|| parks.get() == 1);
+    let record = tenure.record().expect("the record of the hold");
+    let word = Instant::PayloadWrite.word();
+    assert_eq!((record.instant.as_str(), record.ask), (word, None));
+    assert_eq!(tenure.tried.load(Ordering::Acquire), 2);
+}
+
+/// The worker's publication ends as the store lane's end begins, which comes behind the device's stop: a wait for the
+/// worker ahead of that stop would never end. The wrong form ends the worker and takes no outcome, so nobody tells
+/// the failure.
+#[test]
+fn a_tenure_stops_its_device_ahead_of_its_wait_for_the_worker_and_tells_the_failure_it_waited_for()
+{
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::gated::instants_tests::",
+        "a_tenure_stops_its_device_ahead_of_its_wait_for_the_worker_and_tells_the_failure_it_waited_for",
+    );
+    crate::exact_child::run(case, Duration::from_secs(120), || {
+        let setup = owner_setup();
+        let (dir, base) = (setup.state.clone(), based(&setup.state));
+        let barrier = Arc::new(Barrier::default());
+        let publish = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
+            if name == "cell-instant.1" {
+                barrier.hold();
+                return Err(std::io::ErrorKind::StorageFull.into());
+            }
+            put(dir, name, bytes, form)
+        };
+        let stopped = Arc::clone(&barrier);
+        let opens = move || stopped.open.store(true, Ordering::Release);
+        LANE_ENDS.with(|hook| *hook.borrow_mut() = Some(Box::new(opens)));
+        let (ran, written) = captured_undeferred(|| {
+            beside(&setup, &publish, |_| {
+                ask(&dir, &base, 1)?;
+                barrier.reached()
+            })
+        });
+        LANE_ENDS.with(|hook| hook.borrow_mut().take());
+        let (tenured, client) = ran.expect("the tenure returned");
+        assert_eq!((client, &tenured.stopped), (Ok(()), &Stopped::Clean));
+        let told = "cell: cell-instant.1: StorageFull\n";
+        assert_eq!(written.matches(told).count(), 1, "{written:?}");
+    });
 }

@@ -561,8 +561,10 @@ which come at the hand-back with no ask of their own. A command leaves its ask a
 runs inside the cache's pick of completions, and there it neither reads nor writes the state directory. A worker
 thread of the armed tenure does both for it. The owner's turn hands the worker one piece at a time, a look for an ask
 or a record to publish, and takes the answer at a later turn. So the disk's own file work holds up no pick and no
-Report, however slow the state directory is, and delays an ask's answer. The hook of the instant still reads and
-writes its own records there on the owner's thread, inside the turn. Two looks start at least 10 ms apart. At the
+Report, however slow the state directory is, and delays an ask's answer. The looks for an ask of `cell-ask.<start>`
+and the records that answer one go the same way, through a worker of their own. Of the records `cell-instant.<start>`
+the thread that serves writes one kind alone, that of a hold that parks the thread behind it. Two looks start at least
+10 ms apart. At the
 hand-back of the driver the owner waits for the worker's answer to each record it hands over and to the one look
 that can be out: their count bounds the wait, and no clock does. The disk takes
 an ask of the session that the start's accepted open record states, and of no other. Each ask states `started` too, the
@@ -2495,8 +2497,8 @@ tenure's `reuse` runs the same pass and asks for the owner's record inside it:
 
 - Ahead of each refill it publishes an ask through `cell-ask.<ordinal>` and waits for no answer. It sends
   the refill, and behind the refill's reply it waits for the record that answers that ask, inside the
-  command's limit, read anew for each ask. The owner looks for an ask at most every 10 ms, so it writes its
-  record while the refill's write is outstanding.
+  command's limit, read anew for each ask. The owner has an ask looked for at most every 10 ms, and its record
+  states the turn behind that look, while the refill's write is outstanding.
 - It takes the first record that names a payload write or a metadata command outstanding, whatever the
   record counts of the command table's commands, and holds it to the two rules of `settle`: the record keeps
   the counts of `late` and names no range. It then prints two lines, each once, and asks no more:
@@ -2580,8 +2582,10 @@ states no stage. Where the answer fails, no pass starts and a hold stands to the
 ending takes no order and leaves it unanswered. Behind the ordered pass's end, published or abandoned, no later
 pass starts. No case of this guide sends an order.
 
-**The record.** On the turn of the hold the owner publishes `cell-instant.<ordinal>` with the instant's word and
-a null `ask`, and it answers each later ask in the same record. The record of an armed tenure holds the member
+**The record.** The owner takes the record of the hold on a turn of the hold, and its worker publishes it while the
+owner serves on: `cell-instant.<ordinal>` with the instant's word and a null `ask`. It answers each later ask in the
+same record, which states the turn that took it and not the later instant of its write. The record of an armed tenure
+holds the member
 `pass`, and every other record holds none:
 
 | Member | Value |

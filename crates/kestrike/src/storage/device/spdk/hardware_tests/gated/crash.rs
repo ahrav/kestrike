@@ -1524,7 +1524,7 @@ pub(super) fn stated(reuse: Option<instants::Reuse>, tally: &Reused) -> Result<u
 /// refill, and behind the refill's reply, whatever that reply reads, waits for the record that states the
 /// ask's number through [`answered`]: one limit for each ask, read from `taking`'s clock behind the reply, and
 /// a wait on the host's clock between two reads. The owner looks for an ask at a turn's end, at most once in
-/// [`instants::ASK_PERIOD_US`], so a record that it writes while the refill's write is outstanding names that
+/// [`instants::ASK_PERIOD_US`], so a record that it takes while the refill's write is outstanding names that
 /// write. The pass takes the first record that names a payload write or a metadata command outstanding,
 /// whatever the record counts of the command table's commands: it holds the record to
 /// [`late_completion::disagreeing`], prints `ASKED` with the record and `INSTANT late` on a line of its own,

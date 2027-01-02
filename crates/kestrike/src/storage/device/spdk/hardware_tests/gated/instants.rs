@@ -10,20 +10,35 @@
 //!   counter. An installed watch is handed a [`Turn`] every turn, armed or not: the wire's counts, a copy of the
 //!   volume's report, the command table's count, the owner's count of held INVALIDATEs and the capture mutex's lost
 //!   tries from the owner's report. On the turn of an acknowledgment it takes one try of the capture mutex for the
-//!   journal's end, and at an instant of the pass one a turn from an INVALIDATE's start until the owner took it, and
-//!   one read of the ask beside a hold's record. At most once in [`ASK_PERIOD_US`] it reads the state directory for an
-//!   ask, and for an ask it answers it takes one try of the capture mutex, copies the slot facts where its tenure
-//!   stands behind an earlier start, and writes and syncs the record on the owner's thread, inside the turn.
+//!   journal's end, and at an instant of the pass one a turn from an INVALIDATE's start until the owner took it. For
+//!   an ask it answers it takes one try of the capture mutex, and copies the slot facts where its tenure stands
+//!   behind an earlier start. With no watch installed the tenure starts no worker ([`working`]).
+//! - FILES-OFF-THE-TURN: no turn of the watch reads or writes the state directory, but the turn of a hold that parks
+//!   the owner. The tenure's worker ([`super::ask_worker`]) does it for them. At most once in [`ASK_PERIOD_US`] a turn
+//!   hands the worker a look for an ask, and a turn that learns of an ask hands it the answer, as the whole text of
+//!   that one turn. The record of a hold of the pass goes the same way. A later turn takes what became of each with no
+//!   wait. So a slow read or sync of the state directory delays an answer and holds up no pick, no Report and no
+//!   renewal. A text that the exchange does not take is dropped, and a later turn takes one of its own.
 //! - RECORD-BEFORE-PARK: a hold parks the owner's thread behind its attempt to publish the record of its turn,
 //!   whether or not the publication succeeded, so no serving turn follows a record of a hold that a reader can
-//!   see. The park's hook does not return while the tenure serves: the unit's returns only with the process's
-//!   end, and a case's raises the tenure's stop before it returns. Behind a publication that failed, the watch
+//!   see. For that order the publication of such a hold, and no other of the watch, is made on the owner's thread;
+//!   it holds up no turn that the park would let run. No turn holds while the worker has a record, since the two
+//!   share the record's name and its staging name: the owner serves on, and the hold waits for the next turn that
+//!   stands at its instant. The park's hook does not return while the tenure serves: the unit's returns only with the
+//!   process's end, and a case's raises the tenure's stop before it returns. Behind a publication that failed, which
+//!   the watch learns on the turn that takes its outcome, the watch
 //!   tries no further publication in the tenure: a hold parks with none tried again, and an ask gets no answer,
 //!   so its asker ends at its limit. A hold parks no owner whose stop the hold's own read has seen: it reads the
 //!   tenure's stop and the host loop's exit predicate as its last step ahead of its record. A stop behind that
 //!   read meets a parked owner. This is the hold of a write instant. A hold at an instant of the pass
-//!   ([`super::pass`]) parks no thread of the owner and counts no device operation, and its record is published on
-//!   the first turn from that instant on whose try of the capture mutex succeeds, while the owner serves on.
+//!   ([`super::pass`]) parks no thread of the owner and counts no device operation, and its record is that of
+//!   the first turn from that instant on that finds the worker free and whose try of the capture mutex succeeds. The
+//!   worker publishes it while the owner serves on.
+//! - WORKER-ENDS-IN-THE-TENURE: the drop of [`Working`], on return and on unwind, ends the worker and waits for it on
+//!   the owner's thread. It stands where the tenure ends the writer of its status record: behind the device's release
+//!   and the store lane's end, and ahead of the tenure's return. A publication under way is done first and its failure
+//!   is told. A state directory that hangs there holds the owner's thread, its end record unwritten and its locks
+//!   held, for as long as it hangs. What the release proved of the device's stop stands by then and does not change.
 //! - HOLD-OBSERVES: a watch reads the volume's report, the journal's words and the lenses, for a record the
 //!   counts of failed tries in the pool's telemetry record and in the shards' reports, each with no lock, and a
 //!   hold reads, at
@@ -53,6 +68,7 @@ use super::super::cell::pattern::{Fate, Pattern};
 use super::super::cell::rules::Opening;
 use super::super::cell::said;
 use super::super::cell::state;
+use super::ask_worker::{Done, Exchange, Piece};
 use super::instant::Instant as State;
 use super::late_completion::{self, Keeping, Late};
 use super::ops::Counts;
@@ -84,7 +100,7 @@ pub(crate) const DEFAULT_PACE_MS: u64 = 5;
 /// one pace behind its owner's end, and a command that opens the ledger inside that time is refused it. The
 /// exercise's `kill`, which those cases add too, does not wait for the fill.
 pub(crate) const MAX_PACE_MS: u64 = 60_000;
-/// The owner looks for an ask at the end of a turn, at most once in this many microseconds of the turn clock.
+/// A turn has an ask looked for at its end, at most once in this many microseconds of the turn clock.
 pub(crate) const ASK_PERIOD_US: u64 = 10_000;
 /// The word of a record that answers an ask.
 pub(crate) const ASKED: &str = "asked";
@@ -927,12 +943,12 @@ pub(crate) fn crashless(dir: &Path) -> Result<(), String> {
 /// holds no such member.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Ask {
+pub(super) struct Ask {
     form: u64,
     run: String,
     cycle: u64,
     ordinal: u64,
-    ask: u64,
+    pub(super) ask: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     order: Option<Order>,
 }
@@ -944,7 +960,7 @@ impl Ask {
     ///
     /// `read` returns [`recorded`]'s error, and an error for an ask numbered 0: [`ask`] numbers from 1, and the
     /// owner answers only a number above 0.
-    fn read(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<Self>, String> {
+    pub(super) fn read(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<Self>, String> {
         let standing: Option<Self> = recorded(dir, "ask", ordinal, base)?;
         match standing {
             Some(ask) if ask.ask == 0 => Err(format!(
@@ -1265,8 +1281,8 @@ enum Cause {
 /// What one serving turn shows its watch: the turn clock's reading, the wire's acts, the volume's report and the
 /// command table's outstanding commands, the storage whose journal and lenses the watch reads, the tenure's
 /// session, whether the turn saw the tenure ending on the owner's thread (the duties' turn chose an exit or the
-/// drain is latched), the live read of the tenure's stop, the directory and the publisher of the tenure's
-/// records, and `refused`, which reads whether the read gate of the owner's serving authority refuses at a
+/// drain is latched), the live read of the tenure's stop, the publisher of the record of a hold that parks the
+/// owner, and `refused`, which reads whether the read gate of the owner's serving authority refuses at a
 /// reading of the serving clock it takes. A watch that keeps no counts never calls `refused`.
 pub(super) struct Turn<'t> {
     pub(super) now_us: u64,
@@ -1284,7 +1300,6 @@ pub(super) struct Turn<'t> {
     /// the host loop's exit predicate names an exit, as it does for a lost volume. A hold calls it once, as its
     /// last read ahead of its record, and so does an order of the pass ahead of its effect.
     pub(super) stopped: &'t dyn Fn() -> bool,
-    pub(super) dir: &'t Path,
     pub(super) publish: &'t dyn Fn(&str, &[u8]) -> io::Result<()>,
     pub(super) refused: &'t dyn Fn() -> bool,
 }
@@ -1296,6 +1311,10 @@ thread_local! {
     /// and the drop of [`Watching`] clears it behind the watch it took, so a reader takes no borrow of the watch
     /// and may run inside a turn, and a drop that unwinds with the watch still installed leaves it standing.
     static LATE: Cell<bool> = const { Cell::new(false) };
+    /// A case's hook that the worker of the next tenure on this thread runs ahead of each read of the ask.
+    pub(super) static LOOKING: RefCell<Option<Box<dyn Fn() + Send>>> = const { RefCell::new(None) };
+    /// How many tenures on this thread started a worker.
+    pub(super) static WORKERS: Cell<u32> = const { Cell::new(0) };
 }
 
 /// `Watching` removes its thread's watch at its drop, on return and on unwind. A drop inside a turn, which
@@ -1330,6 +1349,40 @@ pub(crate) fn watching(watch: Watch) -> Watching {
     // An install that panics at the borrow of `WATCH` has left the watch and `LATE` as they stood.
     LATE.set(late);
     Watching(std::marker::PhantomData)
+}
+
+/// `Working` ends the worker of the thread's watch at its drop and waits for it (WORKER-ENDS-IN-THE-TENURE).
+#[must_use = "the tenure's worker ends when this guard drops"]
+pub(super) struct Working(std::marker::PhantomData<*const ()>);
+
+impl Drop for Working {
+    fn drop(&mut self) {
+        WATCH.with_borrow_mut(|watch| {
+            if let Some(watch) = watch {
+                watch.ended();
+            }
+        });
+    }
+}
+
+/// `working` starts the worker of the calling thread's watch among `threads`, and starts none with no watch
+/// installed. `publish` writes a record under its name in `dir`, the state directory. Where the thread does not
+/// start, no ask of the tenure is answered, and its asker ends at its limit.
+pub(super) fn working<'s>(
+    threads: &'s std::thread::Scope<'s, '_>,
+    dir: &Path,
+    publish: impl Fn(&str, &[u8]) -> io::Result<()> + Send + 's,
+) -> Option<Working> {
+    let worker = WATCH.with_borrow_mut(|watch| Some(watch.as_mut()?.worked(dir, publish)))?;
+    let working = Working(std::marker::PhantomData);
+    let started = std::thread::Builder::new()
+        .name("instant-record-writer".to_owned())
+        .spawn_scoped(threads, worker);
+    match started {
+        Ok(_) => WORKERS.set(WORKERS.get() + 1),
+        Err(error) => told(format_args!("instant record writer {:?}", error.kind())),
+    }
+    Some(working)
 }
 
 /// `lane_ends` ends a hold of the store lane's thread by the calling thread's watch, ahead of the lane's join,
@@ -1400,6 +1453,8 @@ pub(crate) struct Watch {
     before: Option<(HashSet<AllocationId>, u64)>,
     looked_us: u64,
     answered: u64,
+    /// The exchange with the tenure's worker, from [`working`] to the drop of [`Working`].
+    exchange: Option<Exchange>,
     parked: bool,
     /// Whether the watch told a refusal of its own records; it tells the first alone.
     refused: bool,
@@ -1470,6 +1525,7 @@ impl Watch {
             before: None,
             looked_us: 0,
             answered: 0,
+            exchange: None,
             parked: false,
             refused: false,
             late: None,
@@ -1511,33 +1567,105 @@ impl Watch {
         if let Some(late) = &mut self.late {
             late.sampled((turn.refused)());
         }
+        // A turn that takes an outcome hands the worker no more than the answer to the ask it took.
+        let idle = self.exchange.as_ref().is_some_and(Exchange::idle);
+        let ask = self.settled(turn);
         // An answer on the turn of a hold's record would replace that record.
-        if !self.hold(turn) && !self.pass_held(turn) {
-            self.asked(turn);
+        if self.hold(turn) {
+            return;
+        }
+        if let Some(ask) = ask {
+            self.answer(turn, &ask);
+        } else if idle && !self.pass_held(turn) {
+            self.look(turn.now_us);
         }
     }
 
-    /// `pass_held` publishes the hold's record on the first turn on which the pass holds at its armed instant and
-    /// the journal's words and the standing ask are read, and parks nothing. It publishes none on a turn that saw the
-    /// tenure ending. It tries that one publication: behind one that failed, a command that waits for the record ends
-    /// at its limit.
+    /// `worked` gives the watch its exchange and returns the body of the worker at the exchange's other end, which
+    /// reads the standing ask in `dir` and writes each record by `publish` under its name.
+    pub(super) fn worked<P>(&mut self, dir: &Path, publish: P) -> impl FnOnce() + Send + use<P>
+    where
+        P: Fn(&str, &[u8]) -> io::Result<()> + Send,
+    {
+        let (dir, base, ordinal) = (dir.to_owned(), self.base.clone(), self.ordinal);
+        let looking = LOOKING.take();
+        let read = move || {
+            if let Some(looking) = &looking {
+                looking();
+            }
+            Ask::read(&dir, &base, ordinal)
+        };
+        let name = record_name("instant", ordinal);
+        let (exchange, worker) = Exchange::with(read, move |text| publish(&name, text));
+        self.exchange = Some(exchange);
+        worker
+    }
+
+    /// `ended` ends the worker, waits for it and tells the failure of a record that no turn took the outcome of.
+    fn ended(&mut self) {
+        let left = self.exchange.take().and_then(Exchange::end);
+        match left {
+            Some(Done::Answered(Err(error))) => self.failure(&error, false),
+            Some(Done::Held(Err(error), _)) => self.failure(&error, true),
+            _ => {}
+        }
+    }
+
+    /// Whether the watch waits for the outcome of a piece that its worker has.
+    #[cfg(test)]
+    pub(super) fn awaits(&self) -> bool {
+        !self.parked && (self.exchange.as_ref()).is_some_and(|exchange| !exchange.idle())
+    }
+
+    /// `settled` takes the outcome of the piece that the worker has, where there is one by now, and returns the ask
+    /// of a look whose number is above the last that the watch answered. A failed publication is the tenure's last. An
+    /// order of the pass has its effect behind its published answer alone, where the tenure is not ending by then.
+    fn settled(&mut self, turn: &Turn<'_>) -> Option<Ask> {
+        let (published, standing) = match self.exchange.as_mut()?.take()? {
+            Done::Looked(Ok(ask)) => return ask.filter(|ask| ask.ask > self.answered),
+            Done::Looked(Err(why)) => {
+                self.refusal(&why);
+                return None;
+            }
+            Done::Answered(published) => (published, None),
+            Done::Held(published, standing) => (published, Some(standing)),
+        };
+        if let Err(error) = &published {
+            self.failure(error, standing.is_some());
+        }
+        if let Some(pass) = &mut self.pass {
+            match standing {
+                Some(standing) => pass.record(published.is_ok(), standing),
+                None => pass.answered(published.is_ok() && !turn.ending && !(turn.stopped)()),
+            }
+        }
+        None
+    }
+
+    /// `pass_held` hands the worker the hold's record on the first turn on which the pass holds at its armed
+    /// instant, the journal's words are read and the worker is free, and parks nothing. The worker reads the standing
+    /// ask directly ahead of its write; where that read fails nothing is written and a later turn hands a record of
+    /// its own. `pass_held` hands none on a turn that saw the tenure ending. One publication is tried: behind one
+    /// that failed, a command that waits for the record ends at its limit.
     fn pass_held(&mut self, turn: &Turn<'_>) -> bool {
         let Some(stage) = self.pass.as_ref().and_then(Pass::unrecorded) else {
             return false;
         };
-        let standing = Ask::read(turn.dir, &self.base, self.ordinal);
-        let (Some((journal, _)), Ok(standing)) = (self.sampled(turn), standing) else {
+        let Some((journal, _)) = self.sampled(turn) else {
             return false;
         };
         if turn.ending || (turn.stopped)() {
             return false;
         }
-        let standing = standing.map_or(0, |ask| ask.ask);
-        let published = self.published(turn, Cause::Held(Instant::Pass(stage)), journal);
-        if let Some(pass) = &mut self.pass {
-            pass.record(published, standing);
+        if self.failed {
+            self.unwritten();
+            if let Some(pass) = &mut self.pass {
+                pass.record(false, 0);
+            }
+            return true;
         }
-        true
+        let record = self.text(turn, Cause::Held(Instant::Pass(stage)), journal);
+        self.hands(Piece::Hold(record))
     }
 
     /// On the turn the wire takes an act, ahead of the act's first frame, an armed watch copies the holder of
@@ -1586,7 +1714,8 @@ impl Watch {
     /// step ahead of the record it reads the tenure's stop, the unit's live stop first, and the host loop's exit
     /// predicate, which names an exit for a lost volume, and it holds nothing where that read or the turn itself
     /// saw the tenure ending. So a write submitted under a drain parks no owner that a stop would end. A stop
-    /// behind that read meets a parked owner.
+    /// behind that read meets a parked owner. While the worker has a record whose outcome is not taken, `hold` takes
+    /// no try and holds nothing: that record could replace the hold's.
     ///
     /// The owner parks behind a publication that failed too. A publication can fail behind its rename, with the
     /// record at its name, and an owner that served on would end the write its record names outstanding. Where
@@ -1598,6 +1727,9 @@ impl Watch {
         let Some(instant) = self.instant.filter(|_| armed) else {
             return false;
         };
+        if self.exchange.as_ref().is_some_and(Exchange::recording) {
+            return false;
+        }
         let outstanding = Outstanding::of(&turn.report, turn.table_commands);
         if outstanding.of_kind(instant).is_none_or(|count| count == 0) {
             return false;
@@ -1613,8 +1745,16 @@ impl Watch {
         if stopped || turn.ending {
             return false;
         }
-        // The record's refusal is written by `published`; the park follows it either way.
-        self.published(turn, Cause::Held(instant), journal);
+        // The record's refusal is written at once, and the park follows it either way.
+        if self.failed {
+            self.unwritten();
+        } else {
+            let record = self.text(turn, Cause::Held(instant), journal);
+            let name = record_name("instant", self.ordinal);
+            if let Err(error) = (turn.publish)(&name, record.as_bytes()) {
+                self.failure(&error, true);
+            }
+        }
         self.parked = true;
         (self.park)();
         true
@@ -1627,25 +1767,26 @@ impl Watch {
         }
     }
 
-    /// `asked` looks for an ask at most once in `ASK_PERIOD_US` and answers one whose number is above the last
-    /// it answered. Where the try of the capture mutex fails, the ask stands for the next look. An answer is
-    /// written and synced on the owner's thread, inside the turn, so a tenure that is asked pays one publication
-    /// of its record a look. The owner takes an ask's order for the pass once, whether or not its answer is
-    /// published, and the order has its effect behind its published answer alone, where the tenure is not ending by
-    /// then. Where the pass cannot take the order yet, or the turn saw the tenure ending, the ask stands with no
-    /// answer; a tenure armed at no instant of the pass answers and orders nothing.
-    pub(super) fn asked(&mut self, turn: &Turn<'_>) {
-        if turn.now_us.saturating_sub(self.looked_us) < ASK_PERIOD_US {
-            return;
+    /// `look` hands the worker a look for an ask at most once in `ASK_PERIOD_US`, and none behind a failed
+    /// publication, which leaves every ask unanswered.
+    fn look(&mut self, now_us: u64) {
+        let due = now_us.saturating_sub(self.looked_us) >= ASK_PERIOD_US;
+        if due && !self.failed && self.hands(Piece::Look) {
+            self.looked_us = now_us;
         }
-        self.looked_us = turn.now_us;
-        let ask = match Ask::read(turn.dir, &self.base, self.ordinal) {
-            Ok(ask) => ask,
-            Err(why) => return self.refusal(&why),
-        };
-        let Some(ask) = ask.filter(|ask| ask.ask > self.answered) else {
-            return;
-        };
+    }
+
+    fn hands(&mut self, piece: Piece) -> bool {
+        (self.exchange.as_mut()).is_some_and(|exchange| exchange.hand(piece))
+    }
+
+    /// `answer` hands the worker the record of this turn as the answer to `ask`, which the worker read ahead of the
+    /// turn. Where the try of the capture mutex fails, or the exchange takes no record, the ask stands for the next
+    /// look, and the turn behind that look takes a record of its own. The owner takes an ask's order for the pass
+    /// once, whether or not its answer is published. Where the pass cannot take the order yet, or the turn saw the
+    /// tenure ending, the ask stands with no answer; a tenure armed at no instant of the pass answers and orders
+    /// nothing.
+    pub(super) fn answer(&mut self, turn: &Turn<'_>, ask: &Ask) {
         let Some((journal, _)) = self.sampled(turn) else {
             return;
         };
@@ -1654,30 +1795,42 @@ impl Watch {
         {
             return;
         }
-        let published = self.published(turn, Cause::Asked(ask.ask), journal);
-        self.answered = ask.ask;
-        if let Some(pass) = &mut self.pass {
-            pass.answered(published && !(turn.stopped)());
+        let record = self.text(turn, Cause::Asked(ask.ask), journal);
+        if self.hands(Piece::Answer(record)) {
+            self.answered = ask.ask;
         }
     }
 
-    /// `published` writes the record of this turn and returns whether the publication succeeded; it tells a
-    /// failure, and writes the refusal of a hold's record to the error stream at once, ahead of the park. Behind
-    /// a failure of any kind the watch tries no publication from then on, so an ask that stands
+    /// `failure` tells a failed publication, and writes the refusal of a hold's record to the error stream at once.
+    /// Behind a failure of any kind the watch tries no publication from then on, so an ask that stands
     /// gets no answer, and a hold writes at once that its record is not written. A failed publication can leave
     /// another writer's entry at the record's name or at its
     /// staging name: the writer's failed write or sync returns its own error where another entry took the
     /// staging name meanwhile, and a further publication would begin by unlinking that entry.
-    fn published(&mut self, turn: &Turn<'_>, cause: Cause, journal: Journal) -> bool {
-        if self.failed {
-            if let Cause::Held(_) = cause {
-                let name = record_name("instant", self.ordinal);
-                // The refusal of the earlier publication stays with the owner's deferred lines.
-                let unwritten = "is not written behind an earlier failed publication";
-                said::written(&format_args!("cell: {name} {unwritten}"));
-            }
-            return false;
+    fn failure(&mut self, error: &io::Error, held: bool) {
+        self.failed = true;
+        let why = format!(
+            "{}: {:?}",
+            record_name("instant", self.ordinal),
+            error.kind()
+        );
+        match held {
+            // A parked owner writes none of its deferred lines, so the refusal of a hold's record goes out at once.
+            true => said::written(&format_args!("cell: {why}")),
+            false => self.refusal(&why),
         }
+    }
+
+    /// `unwritten` says at once that a hold's record is not tried. The refusal of the publication that failed
+    /// stays with the owner's deferred lines.
+    fn unwritten(&self) {
+        let name = record_name("instant", self.ordinal);
+        let unwritten = "is not written behind an earlier failed publication";
+        said::written(&format_args!("cell: {name} {unwritten}"));
+    }
+
+    /// `text` is the record of this turn, whole.
+    fn text(&mut self, turn: &Turn<'_>, cause: Cause, journal: Journal) -> String {
         let (word, ask) = match cause {
             Cause::Held(instant) => (instant.word(), None),
             Cause::Asked(number) => (ASKED, Some(number)),
@@ -1708,18 +1861,7 @@ impl Watch {
             pass: (self.pass.as_ref()).map(|pass| pass.stated(journal.persisted)),
             late: self.late.as_ref().map(Keeping::stated),
         };
-        let name = record_name("instant", self.ordinal);
-        let Err(error) = (turn.publish)(&name, line(&record).as_bytes()) else {
-            return true;
-        };
-        self.failed = true;
-        let why = format!("{name}: {:?}", error.kind());
-        match cause {
-            // A parked owner writes none of its deferred lines, so the refusal of a hold's record goes out at once.
-            Cause::Held(_) => said::written(&format_args!("cell: {why}")),
-            Cause::Asked(_) => self.refusal(&why),
-        }
-        false
+        line(&record)
     }
 
     /// The ranges of the fill in flight that is not yet published, and the rise of the unlisted count over it.

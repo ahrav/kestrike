@@ -746,8 +746,7 @@ struct Scope<'d> {
     /// `dir` is the `/proc/thread-self/fd/<fd>` path of the directory descriptor `gated.local.lock` holds for the
     /// whole tenure. A name under `dir` resolves in the held directory, whatever the state path names, when the
     /// resolving thread can follow the link under `/proc/thread-self/fd` and holds the descriptor at that number.
-    /// The tenure's thread and the scoped `open-record-writer` thread share the descriptor table that the lookup
-    /// reads.
+    /// The tenure's thread and its scoped threads share the descriptor table that the lookup reads.
     dir: PathBuf,
     run: String,
     cycle: u64,
@@ -2373,6 +2372,8 @@ where
         if let Err(error) = kept {
             told(format_args!("status record writer {:?}", error.kind()));
         }
+        let published = |name: &str, bytes: &[u8]| scope.written(name, bytes, Put::Replacing);
+        let working = super::instants::working(threads, &scope.dir, published);
         // The owner is `Live`: the writer thread, the operations' wire and the store lane start here.
         let lane = |client: &mut Option<_>| {
             live.set(true);
@@ -2438,7 +2439,6 @@ where
         // The gated owner runs under no supervisor that keeps a restart's request to retire: its intake refuses,
         // and the request comes back in the incarnation's end.
         let starts = (vet, lane, opened, |_: incarnation::Retiring| false);
-        let published = |name: &str, bytes: &[u8]| scope.written(name, bytes, Put::Replacing);
         let open_writes = super::cut::armed_here().map(|armed| armed.open_writes);
         let incarnated = incarnate(
             gates,
@@ -2520,7 +2520,6 @@ where
                             ending: duty_ended.get() || serving.drain.is_some(),
                             stopped: &stopped,
                             refused: &refused,
-                            dir: &scope.dir,
                             publish: &published,
                         }
                     });
@@ -2598,7 +2597,7 @@ where
                 true
             },
         );
-        drop((submit, state));
+        drop((submit, state, working));
         let mut write = write.into_inner();
         if let Write::Running = write {
             let lost = |_| Err("open record writer".to_owned());

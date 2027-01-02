@@ -735,11 +735,12 @@ impl ServingClock for Counted {
     }
 }
 
-struct Leapt(BootClock, Rc<Cell<u64>>);
+/// A clock that stands ahead of its first member by the microseconds that the case adds to the second.
+pub(super) struct Leapt<C>(pub(super) C, pub(super) Arc<AtomicU64>);
 
-impl ServingClock for Leapt {
+impl<C: ServingClock> ServingClock for Leapt<C> {
     fn now_us(&self) -> Option<u64> {
-        self.0.now_us().map(|boot| boot + self.1.get())
+        (self.0.now_us()).map(|now| now + self.1.load(Ordering::Acquire))
     }
 
     fn clear_suspend(&mut self) {
@@ -780,7 +781,7 @@ fn a_fill_whose_turns_outlast_the_report_deadline_is_acknowledged_inside_the_win
     use super::ops_tests::{fill, replied, served};
     let floor = super::owner::DEADLINE_FLOOR_US;
     let stall = Duration::from_micros(floor + floor / 2);
-    let ahead = Rc::new(Cell::new(0_u64));
+    let ahead = Arc::new(AtomicU64::new(0));
     let filled = |serving_clock: &dyn Fn() -> Box<dyn ServingClock>, leap_us: u64| {
         let setup = owner_setup();
         let arena = shape().arena(TestPlatform::heap(4096));
@@ -789,11 +790,11 @@ fn a_fill_whose_turns_outlast_the_report_deadline_is_acknowledged_inside_the_win
             limits: ReservationLimits::new(8, 2, floor, floor).unwrap(),
             ..Doubled::new()
         };
-        let leaping = Rc::clone(&ahead);
+        let leaping = Arc::clone(&ahead);
         let link: Link = Box::new(move |(request, ended), _| {
             if request.is_some() && ended.is_none() {
                 std::thread::sleep(stall);
-                leaping.set(leaping.get() + leap_us);
+                leaping.fetch_add(leap_us, Ordering::AcqRel);
             }
         });
         let run = Run {
@@ -816,7 +817,7 @@ fn a_fill_whose_turns_outlast_the_report_deadline_is_acknowledged_inside_the_win
     let (boot, seen, tenured) = filled(&boot_clock, 0);
     assert_eq!(boot, [Replied::Acked], "{seen:?} {tenured:?}");
     let leapt =
-        || -> Box<dyn ServingClock> { Box::new(Leapt(BootClock::default(), Rc::clone(&ahead))) };
+        || -> Box<dyn ServingClock> { Box::new(Leapt(BootClock::default(), Arc::clone(&ahead))) };
     let (past, seen, tenured) = filled(&leapt, super::owner::WINDOW_US + 1);
     assert_eq!(past, [Replied::Error], "{seen:?} {tenured:?}");
 }

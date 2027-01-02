@@ -33,6 +33,7 @@ use super::instant_tests::heard;
 use super::instants::{
     self, ASKED, Armed, Given, Instant, Record, Turn, Watch, line, recorded, refilled, watching,
 };
+use super::instants_tests::{driven, employ};
 use super::late_completion::{
     Counts, Delayed, Form, Keeping, Kept, Late, Micros, Settled, Start, TIMEOUT, Timed, Waiting,
     digest, instant_us, quieting, settling, timeout,
@@ -5855,26 +5856,32 @@ fn a_watch_that_keeps_no_counts_never_reads_the_serving_window_and_one_that_keep
         );
         refusing.get()
     };
-    let published = RefCell::new(Vec::new());
-    let publish = |_: &str, bytes: &[u8]| -> std::io::Result<()> {
-        published.borrow_mut().push(bytes.to_vec());
-        Ok(())
+    let published = Arc::new(Mutex::new(Vec::new()));
+    let employed = || {
+        let texts = Arc::clone(&published);
+        employ(dir, move |_, _, bytes| {
+            texts.lock().unwrap().push(bytes.to_vec());
+            Ok(())
+        });
     };
+    let turns = Cell::new(0u32);
     let turned = |now_us: u64| {
-        instants::turned(|| Turn {
-            now_us,
-            acts: Counted::default(),
-            report: VolumeReport::default(),
-            table_commands: 0,
-            capture_lost: Default::default(),
-            storage: &storage,
-            session: SESSION,
-            held_invalidations: 0,
-            ending: false,
-            stopped: &|| false,
-            dir,
-            publish: &publish,
-            refused: &refused,
+        driven(|| {
+            turns.set(turns.get() + 1);
+            Turn {
+                now_us,
+                acts: Counted::default(),
+                report: VolumeReport::default(),
+                table_commands: 0,
+                capture_lost: Default::default(),
+                storage: &storage,
+                session: SESSION,
+                held_invalidations: 0,
+                ending: false,
+                stopped: &|| false,
+                publish: &|_, _| unreachable!("no case holds the owner"),
+                refused: &refused,
+            }
         });
     };
     let park = || Box::new(|| -> () { panic!("no case holds the owner") }) as Box<dyn FnMut()>;
@@ -5892,16 +5899,16 @@ fn a_watch_that_keeps_no_counts_never_reads_the_serving_window_and_one_that_keep
     );
     // A watch that keeps no counts answers an ask with a record that holds no `late` member.
     instants::ask(dir, base, 1).unwrap();
-    let records = published.borrow().len();
     let unkept = watching(Watch::of(dir, base, of, None, park()).unwrap());
+    employed();
     turned(instants::ASK_PERIOD_US);
     drop(unkept);
     assert_eq!(
-        (published.borrow().len(), reads.get()),
-        (records + 1, 0),
+        (published.lock().unwrap().len(), reads.get()),
+        (1, 0),
         "one record behind the ask, and the window unread"
     );
-    let line = String::from_utf8(published.borrow()[records].clone()).unwrap();
+    let line = String::from_utf8(published.lock().unwrap()[0].clone()).unwrap();
     assert!(
         !line.contains("\"late\""),
         "the record of a tenure that was not given late holds no such member: {line}"
@@ -5914,17 +5921,19 @@ fn a_watch_that_keeps_no_counts_never_reads_the_serving_window_and_one_that_keep
         ([false, false, false], false),
         ([false, true, false], true),
     ] {
-        let (before, records) = (reads.get(), published.borrow().len());
+        let (before, records) = (reads.get(), published.lock().unwrap().len());
+        turns.set(0);
         let kept = Keeping::of(Rc::new(Counts::against(TIMEOUT_US)));
         let watch = Watch::of(dir, base, of, Some(Instant::Late), park()).unwrap();
         let watching = watching(watch.keeping(kept));
+        employed();
         for (refuses, now_us) in gate.into_iter().zip([3, 4, instants::ASK_PERIOD_US]) {
             refusing.set(refuses);
             turned(now_us);
         }
         drop(watching);
-        assert_eq!(reads.get() - before, 3, "one reading a turn");
-        let published = published.borrow();
+        assert_eq!(reads.get() - before, turns.get(), "one reading a turn");
+        let published = published.lock().unwrap();
         assert_eq!(published.len(), records + 1, "one record behind the ask");
         let record: Record = serde_json::from_slice(published[records].trim_ascii_end()).unwrap();
         assert_eq!(
