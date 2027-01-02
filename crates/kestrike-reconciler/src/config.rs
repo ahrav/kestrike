@@ -3,8 +3,8 @@
 //! `zone_loop::config::ZoneConfig`. Each `ZoneConfig` timer and limit is optional: an absent one takes its owner
 //! default, a present one must hold a value of its type (`null` is refused), and the census cap defaults to the
 //! directory's shard count at load. An absent `debt_max_us` is `debt_max_default` of the `detach_settle_us` in
-//! force. An optional `bound` states the store table and the directory version the file is for, each part in
-//! its form ([`crate::bound`]). [`load`] rejects unknown fields, reads the
+//! force. An optional `bound` states the store table and the directory version the file is for, and a start
+//! holds each of its parts ([`crate::bound`]). [`load`] rejects unknown fields, reads the
 //! directory file and the status key file the configuration names, builds the zone listings over the configured
 //! region, and returns the first failed check, so a [`Service`] exists only for a configuration whose every file
 //! and value passed. The service reads this file and the status key file once, at its start. The words that make
@@ -38,7 +38,7 @@ use kestrike::failover::zone_loop::config::{
 };
 use serde::Deserialize;
 
-use crate::bound::{Bound, BoundFile};
+use crate::bound::{Bound, BoundFile, Unheld};
 use crate::change::Keyed;
 use crate::directory::{self, DirectoryError, Object};
 use crate::file::{self, Access, FileError};
@@ -69,6 +69,8 @@ pub struct Service {
     /// The count of shards the fleet directory listed when the service loaded it.
     pub(crate) shards: u64,
     pub(crate) capped: bool,
+    /// The file's `bound` member, `None` for a file that states none: its start holds no part.
+    pub(crate) bound: Option<Bound>,
     pub(crate) inputs: [Input; 3],
 }
 
@@ -254,6 +256,8 @@ pub enum ConfigError {
     /// The walk of an input's path failed behind the state directory's lock. It displays as the binary prints
     /// a refusal of the load: the configuration file's path, then the error the load gives for that input.
     Lookup(PathBuf, Box<ConfigError>),
+    /// A part of the file's `bound` member that the start read other than stated, or did not read.
+    Bound(Unheld),
 }
 
 #[derive(Debug)]
@@ -342,6 +346,7 @@ impl fmt::Display for ConfigError {
                 "the service holds no walk of its inputs from its load: load the configuration again",
             ),
             Self::Lookup(config, error) => write!(f, "{}: {error}", config.display()),
+            Self::Bound(unheld) => write!(f, "{unheld}"),
         }
     }
 }
@@ -607,7 +612,8 @@ pub(crate) fn listed(path: &Path, bytes: &[u8], zone: Zone) -> Result<Keyed, Con
 /// ([`ConfigError::Format`], or [`ConfigError::Syntax`] without one), the JSON shape ([`ConfigError::Syntax`]), the
 /// `region`, `table`, `state`, `writer`, `directory` and `status_key` values and each part of `bound`
 /// ([`ConfigError::Value`]), the directory
-/// file ([`ConfigError::Directory`]), its zone ([`ConfigError::DirectoryZone`]), `ZoneConfig::validate`
+/// file ([`ConfigError::Directory`]), its zone ([`ConfigError::DirectoryZone`]), its version and its digest under
+/// a `bound` ([`ConfigError::Bound`]), `ZoneConfig::validate`
 /// ([`ConfigError::Zone`]), the status key file ([`ConfigError::StatusKey`], [`ConfigError::StatusKeyDigits`]),
 /// then the zone listings, which refuse a zone `name` that does not extend the region's name in the shape of an AWS
 /// zone name ([`ConfigError::Value`] for `name`).
@@ -649,13 +655,18 @@ fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
     let writer = Host::new(parsed.writer).ok_or(ConfigError::Value("writer"))?;
     printable("directory", &parsed.directory)?;
     printable("status_key", &parsed.status_key)?;
-    parsed.bound()?;
+    let bound = parsed.bound()?;
     let directory_file: fn(&Path, FileError) -> ConfigError =
         |path, error| ConfigError::Directory(path.to_owned(), DirectoryError::File(error));
     let (bytes, directory_passed) = read(&parsed.directory, directory::LIMIT, Access::Private)
         .map_err(|error| directory_file(&parsed.directory, error))?;
     let zone = Zone(parsed.zone);
     let (directory, _) = listed(&parsed.directory, &bytes, zone)?;
+    if let Some(bound) = &bound {
+        let sha256 = kestrike_aws::sha256_hex(&bytes);
+        (bound.directory(&parsed.directory, directory.version(), &sha256))
+            .map_err(ConfigError::Bound)?;
+    }
     let Object(o) = &parsed.owner;
     let owner = OwnerBounds {
         registrant_max: o.registrant_max,
@@ -719,6 +730,7 @@ fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
         bounds,
         shards,
         capped: parsed.population_cap.is_some(),
+        bound,
         inputs,
     };
     crate::aws::listings(&service).ok_or(ConfigError::Value("name"))?;

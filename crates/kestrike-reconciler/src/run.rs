@@ -33,6 +33,15 @@
 //!
 //! UNDECODED-LOOKUP: the run reports decoding failures for looked-up records on standard error after the tick's
 //! status line and any refused-report lines. Each undecoded-lookup line names at most [`NAMED_MAX`] records.
+//!
+//! BOUND: a run whose configuration states `bound` ends with [`Exit::Config`] where a part differs from what
+//! the run read, or was not read ([`crate::bound`]). [`serve`] holds the three table parts to the opened table
+//! directly behind the table's open, ahead of the store client's open over the watermark, so ahead of every
+//! read of a record, every raise of the watermark and every status file. The loop holds the two directory parts
+//! to each directory file it reads while the run has admitted no directory, ahead of that tick's store reads;
+//! behind an admission the succession rule alone judges a reread. Behind the line of the table it opened, a run
+//! that held the member prints one line with the `TableId`, the region and the lowest directory version it is
+//! bound to, and a run whose configuration states no `bound` prints one line that says so, and holds nothing.
 
 use std::fmt;
 use std::io::{self, Write};
@@ -56,7 +65,7 @@ use kestrike::storage::store::dynamo::{Dynamo, Exchange, text};
 use kestrike::storage::store::{Client, Key};
 use kestrike_aws::CallFaults;
 
-use crate::bound::table_id;
+use crate::bound::{Homed, table_id};
 use crate::change::{self, Keyed};
 use crate::config::{ConfigError, GuardError, Service, Target};
 use crate::directory::SUCCESSION;
@@ -79,6 +88,8 @@ pub enum Exit {
     /// The stop handlers failed to install, the store table failed to open, the boot clock failed to read, or the
     /// status writer's boot nonce draw failed; the text names which.
     Open(String),
+    /// A check of the configuration or of a file it names failed behind the load: an input in the state
+    /// directory, or a part of `bound` that the run read other than stated.
     Config(ConfigError),
 }
 
@@ -130,6 +141,11 @@ impl fmt::Display for SecondSends {
 }
 
 const NAMED_MAX: usize = 3;
+
+/// The line of a run whose configuration states no `bound`. It names the file by the command line's option:
+/// no line of a running loop speaks of a configuration.
+const UNBOUND: &str = "this start is bound to no table and no directory version: the file of `--config` states \
+                       no `bound`";
 
 /// `Undecoded` identifies each named record by its item's `pk`, the key `kestrike-record` takes.
 struct Undecoded<'a>(&'a [(Key, CodecError)]);
@@ -252,7 +268,9 @@ fn loop_us(clock: &mut impl FnMut() -> io::Result<u64>, origin: u64) -> Result<u
 
 /// Runs the zone `service` configures. It installs the stop handlers, opens and locks `service`'s state directory,
 /// takes its watermark log and loads the watermark, then calls `table` for the store exchange, so a refused state
-/// directory or a watermark that fails to load ends the run before any store request. `clock` reads the loop's
+/// directory or a watermark that fails to load ends the run before any store request. Under a `bound` of the
+/// configuration it holds the opened table to the member's three table parts before it builds the store client
+/// (BOUND). `clock` reads the loop's
 /// clock in microseconds; the binary passes [`signal::boot_us`].
 pub fn serve<X, F, I, V>(
     service: &Service,
@@ -263,7 +281,7 @@ pub fn serve<X, F, I, V>(
     wall: impl FnMut() -> u64,
 ) -> Exit
 where
-    X: Exchange,
+    X: Exchange + Homed,
     F: FnMut() -> Option<CallFaults>,
     I: InstanceSource + Refused,
     V: VolumeSource + Refused,
@@ -302,6 +320,16 @@ where
             return Exit::Open(format!("store table {table:?} at {host}: {error}"));
         }
     };
+    if let Some(bound) = &service.bound {
+        let place = format!(
+            "store table {:?} at {}",
+            service.table,
+            service.dynamodb.host()
+        );
+        if let Err(unheld) = bound.table(exchange.namespace(), exchange.home().as_ref(), place) {
+            return Exit::Config(ConfigError::Bound(unheld));
+        }
+    }
     let (failures, marks) = (Failures::default(), Marks::new(clock));
     let exchange = Noted::new(exchange, &failures, &marks);
     let mut sources = Sources {
@@ -392,6 +420,10 @@ where
         table_id(instance),
         service.state.display()
     ));
+    match &service.bound {
+        Some(bound) => cli::report(format_args!("{bound}")),
+        None => cli::report(format_args!("{UNBOUND}")),
+    }
     if let Some(unkept) = unkept {
         cli::report(format_args!("{unkept}"));
     }
@@ -428,6 +460,12 @@ where
         }
         let wall_us = wall();
         let (read_sha256, read) = read_directory(&directory_path, zone);
+        if let (Some(bound), None, Ok((directory, _)), Some(sha256)) =
+            (&service.bound, &admitted, &read, &read_sha256)
+            && let Err(unheld) = bound.directory(&directory_path, directory.version(), sha256)
+        {
+            return Exit::Config(ConfigError::Bound(unheld));
+        }
         let refused_before = (left.as_ref())
             .filter(|left| read.is_ok() && read_sha256.as_deref() == Some(left.sha256.as_str()));
         let (read, keys, rejected) = match read {

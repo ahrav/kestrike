@@ -92,6 +92,7 @@ fn child() {
         limit: false,
         faults: Vec::new(),
         lost: None,
+        home: None,
     };
     let volumes = Listing {
         lost: scenario == "lost",

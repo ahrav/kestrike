@@ -50,6 +50,12 @@
 //!   Requests address the table by name. When DynamoDB recreates or
 //!   restores the table under that name, an existing `Table` keeps the old
 //!   namespace, and a `Table` opened afterwards reads the new one.
+//! - `Table::open` reads the reply's `TableArn` as well, where it has the
+//!   form `arn:<partition>:dynamodb:<region>:<account>:table/<name>` with
+//!   the opened name, and `Table::home` reports that region and account.
+//!   `open` refuses no reply for its `TableArn`: a reply that holds none,
+//!   or one of another form, opens a `Table` with no home, and the holder
+//!   that needs one refuses it.
 
 use std::fmt;
 use std::io;
@@ -68,7 +74,7 @@ use serde_json::{Map, Value, json};
 
 use crate::client::{Call, Client, Fault as CallFault, Stage};
 use crate::clock::{Clock, SystemClock};
-use crate::config::ASK;
+use crate::config::{ASK, is_label};
 use crate::wire::{IDLE_CONNECTIONS, Reply, Wire};
 
 const CONTENT_TYPE: &str = "application/x-amz-json-1.0";
@@ -107,12 +113,23 @@ pub struct Table<W, C = SystemClock> {
     client: Client<W, C>,
     name: String,
     namespace: Namespace,
+    home: Option<Home>,
     nonce: [u8; 8],
     writes: u64,
     faults: Faults,
     opened: Instant,
     asked: Option<Instant>,
     calls: Calls,
+}
+
+/// Where DynamoDB says an opened table stands: the region and the account of
+/// the `TableArn` in the `DescribeTable` reply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Home {
+    /// 1 to 32 lowercase letters, digits and hyphens.
+    pub region: String,
+    /// 12 decimal digits.
+    pub account: String,
 }
 
 const MINUTE_US: u64 = 60_000_000;
@@ -308,6 +325,14 @@ impl<W: Wire, C: Clock> Table<W, C> {
         self.faults.clone()
     }
 
+    /// The region and the account of the reply's `TableArn`, `None` where
+    /// the reply that `open` read held no `TableArn` of the form
+    /// `arn:<partition>:dynamodb:<region>:<account>:table/<name>` with the
+    /// opened name.
+    pub fn home(&self) -> Option<&Home> {
+        self.home.as_ref()
+    }
+
     /// `open` with the nonce drawn by `draw`, after the reply checks pass.
     fn open_with(
         mut client: Client<W, C>,
@@ -328,6 +353,10 @@ impl<W: Wire, C: Clock> Table<W, C> {
             .and_then(uuid)
             .and_then(Namespace::new)
             .ok_or(OpenError::Reply)?;
+        let home = reply["Table"]
+            .get("TableArn")
+            .and_then(Value::as_str)
+            .and_then(|arn| home(arn, name));
         let drawn = draw().map_err(OpenError::Entropy)?;
         let mut nonce = [0; 8];
         nonce.copy_from_slice(&drawn[..8]);
@@ -335,6 +364,7 @@ impl<W: Wire, C: Clock> Table<W, C> {
             client,
             name: name.to_owned(),
             namespace,
+            home,
             nonce,
             writes: 0,
             faults: Faults::default(),
@@ -815,6 +845,27 @@ fn attribute<'a>(item: &'a Value, name: &str, tag: &str) -> Option<&'a str> {
         return None;
     }
     value.get(tag)?.as_str()
+}
+
+/// `home` reads `arn` as the ARN of the table `name`: six fields between
+/// colons, `arn`, a partition, `dynamodb`, a region, an account and
+/// `table/<name>`, where the partition and the region are each a label of
+/// an endpoint name and the account is 12 decimal digits. A table name
+/// holds no colon, so an ARN of that form splits into six fields.
+fn home(arn: &str, name: &str) -> Option<Home> {
+    let fields: Vec<&str> = arn.split(':').collect();
+    let ["arn", partition, "dynamodb", region, account, resource] = fields.as_slice() else {
+        return None;
+    };
+    let stands = is_label(partition)
+        && is_label(region)
+        && account.len() == 12
+        && account.bytes().all(|byte| byte.is_ascii_digit())
+        && resource.strip_prefix("table/") == Some(name);
+    stands.then(|| Home {
+        region: (*region).to_owned(),
+        account: (*account).to_owned(),
+    })
 }
 
 /// `uuid` reads 32 hexadecimal digits in hyphen-separated groups of 8, 4,

@@ -24,7 +24,7 @@ use kestrike::storage::store::{
 };
 use serde_json::{Value, json};
 
-use super::{CallFaults, Faults, OpenError, Table};
+use super::{CallFaults, Faults, Home, OpenError, Table};
 use crate::DYNAMODB;
 use crate::client::Stage;
 use crate::config::Config;
@@ -67,6 +67,7 @@ fn table_at<W: Wire>(wire: W, host: &str, deadline: Duration) -> Table<W, Manual
         client: store_client(wire, host, deadline),
         name: NAME.to_owned(),
         namespace: Namespace::new([0x5a; 16]).unwrap(),
+        home: None,
         nonce: NONCE,
         writes: 0,
         faults: Faults::default(),
@@ -598,6 +599,94 @@ fn open_refuses_an_unusable_reply_or_a_table_keyed_otherwise() {
             "{body}"
         );
     }
+}
+
+/// The table that a planted `DescribeTable` reply with `fields` over the valid one opens.
+fn opened_over(fields: &Value) -> Table<FakeTable, Manual> {
+    let fake = FakeTable::new();
+    fake.plant(Plant::Reply {
+        apply: false,
+        status: 200,
+        body: described(fields),
+    });
+    Table::open(store_client(fake, "fake", DEADLINE), NAME).unwrap()
+}
+
+/// The region and the account are the fourth and the fifth field of the reply's `TableArn`, whatever its
+/// partition. A wrong implementation that took them from the client's own configuration would answer this
+/// case's client region for each.
+#[test]
+fn open_reads_the_region_and_the_account_of_the_reply_s_table_arn() {
+    for (arn, region, account) in [
+        (
+            format!("arn:aws:dynamodb:us-east-1:123456789012:table/{NAME}"),
+            "us-east-1",
+            "123456789012",
+        ),
+        (
+            format!("arn:aws-us-gov:dynamodb:us-gov-west-1:210987654321:table/{NAME}"),
+            "us-gov-west-1",
+            "210987654321",
+        ),
+    ] {
+        let table = opened_over(&json!({ "TableArn": arn }));
+        let home = Home {
+            region: region.to_owned(),
+            account: account.to_owned(),
+        };
+        assert_eq!(table.home(), Some(&home), "{arn}");
+    }
+}
+
+/// `open` refuses no reply for its `TableArn`: each of these opens with the reply's `TableId` as its namespace
+/// and names no home. A wrong implementation that read a region and an account out of any of them would hand a
+/// holder a home that the reply did not state in the ARN's form.
+#[test]
+fn open_admits_a_reply_with_no_table_arn_of_the_form_and_names_no_home() {
+    let valid = format!("arn:aws:dynamodb:us-east-1:123456789012:table/{NAME}");
+    let arns = [
+        Value::Null,
+        json!(7),
+        json!([valid]),
+        json!(""),
+        json!(NAME),
+        json!(format!(
+            "arn:aws:dynamodb:us-east-1:123456789012:table/{NAME}-2"
+        )),
+        json!(format!(
+            "arn:aws:dynamodb:us-east-1:123456789012:table/{NAME}/index/i"
+        )),
+        json!(format!("arn:aws:dynamodb:us-east-1:123456789012:{NAME}")),
+        json!(format!("arn:aws:s3:us-east-1:123456789012:table/{NAME}")),
+        json!(format!(
+            "arn:aws:dynamodb:us-east-1:12345678901:table/{NAME}"
+        )),
+        json!(format!(
+            "arn:aws:dynamodb:us-east-1:1234567890123:table/{NAME}"
+        )),
+        json!(format!(
+            "arn:aws:dynamodb:us-east-1:12345678901a:table/{NAME}"
+        )),
+        json!(format!(
+            "arn:aws:dynamodb:US-EAST-1:123456789012:table/{NAME}"
+        )),
+        json!(format!("arn:aws:dynamodb::123456789012:table/{NAME}")),
+        json!(format!("arn::dynamodb:us-east-1:123456789012:table/{NAME}")),
+        json!(format!(
+            "urn:aws:dynamodb:us-east-1:123456789012:table/{NAME}"
+        )),
+        json!(format!(
+            "arn:aws:dynamodb:us-east-1:123456789012:table/{NAME}:x"
+        )),
+        json!(format!(" {valid}")),
+    ];
+    let id = Namespace::new(super::uuid(TABLE_ID).unwrap()).unwrap();
+    for arn in arns {
+        let table = opened_over(&json!({ "TableArn": arn }));
+        assert_eq!((table.home(), table.namespace()), (None, id), "{arn}");
+    }
+    let absent = opened(&FakeTable::new());
+    assert_eq!((absent.home(), absent.namespace()), (None, id));
 }
 
 #[test]
@@ -2123,6 +2212,7 @@ fn a_put_item_whose_credential_refresh_fails_reads_not_sent_with_no_send() {
             client,
             name: NAME.to_owned(),
             namespace: Namespace::new([0x5a; 16]).unwrap(),
+            home: None,
             nonce: NONCE,
             writes: 0,
             faults: Faults::default(),

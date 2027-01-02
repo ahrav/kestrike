@@ -74,7 +74,8 @@ use kestrike::failover::zone_loop::status::Blocker;
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::dynamo::{Exchange, Fault};
 use kestrike::storage::store::{Item, Version, Watermark, Write};
-use kestrike_aws::{CallFaults, Fault as CallFault, Stage, Step};
+use kestrike_aws::{CallFaults, Fault as CallFault, Home, Stage, Step};
+use kestrike_reconciler::bound::Homed;
 use kestrike_reconciler::sources::Refused;
 use kestrike_reconciler::{config, part, process, run, signal};
 use serde_json::{Value, json};
@@ -83,7 +84,8 @@ use serde_json::{Value, json};
 const CHILD: &str = "KESTRIKE_RECONCILER_CHILD";
 /// The child's scenario: `steady`, `regression`, `directory`, `unpublished`, `withdrawn-unpublished`, `clock`,
 /// `withdrawn-clock`, `absent`, `malformed`, `unopened`, `stopped`, `relisted`, `relisted-unpublished`,
-/// `relisted-clock` or `late`.
+/// `relisted-clock` or `late`, or one of the `bound` cases: `homeless`, `elsewhere`, `other-region`, `older` or
+/// `same-version`.
 const SCENARIO: &str = "KESTRIKE_RECONCILER_SCENARIO";
 const AHEAD: &str = "KESTRIKE_RECONCILER_WALL_AHEAD_US";
 /// The child adds [`AHEAD`] to its first `AHEAD_READS` wall-clock readings.
@@ -94,6 +96,28 @@ const LISTING: &str = "KESTRIKE_RECONCILER_LISTING";
 const PAUSED_TICK: usize = 3;
 const FAULTED_TICK: usize = 2;
 const NAMESPACE: Namespace = Namespace::new([7; 16]).unwrap();
+/// The region and the account that the fake table's open reads, both made up: the fixture's region, and an
+/// account number of the provider's documentation.
+const REGION: &str = "zz-fixture-1";
+const ACCOUNT: &str = "123456789012";
+/// The account of the `elsewhere` scenario's table, made up as well.
+const ELSEWHERE: &str = "210987654321";
+
+/// What the fake table of `scenario` read of its region and its account at its open: none under `homeless`,
+/// another account under `elsewhere`, another region under `other-region`, and the fixture's under every
+/// other scenario.
+fn home(scenario: &str) -> Option<Home> {
+    let (region, account) = match scenario {
+        "homeless" => return None,
+        "elsewhere" => (REGION, ELSEWHERE),
+        "other-region" => ("zz-fixture-2", ACCOUNT),
+        _ => (REGION, ACCOUNT),
+    };
+    Some(Home {
+        region: region.to_owned(),
+        account: account.to_owned(),
+    })
+}
 /// The second line of a run names the fixture's table, the endpoint of the fixture's region and `NAMESPACE` as a
 /// DynamoDB `TableId`.
 const OPENED: &str = "kestrike-reconciler: store table \"kestrike-store\" at dynamodb.zz-fixture-1.amazonaws.com: \
@@ -102,6 +126,10 @@ const OPENED: &str = "kestrike-reconciler: store table \"kestrike-store\" at dyn
 fn opened(scratch: &Scratch) -> String {
     format!("{OPENED}, state {}", scratch.path().join("state").display())
 }
+
+/// The third line of a run whose configuration states no `bound`.
+const UNBOUND: &str = "kestrike-reconciler: this start is bound to no table and no directory version: the file \
+                       of `--config` states no `bound`";
 
 /// The largest backward step of the wall clock during a run that the cases accept, in microseconds.
 const WALL_STEP_US: u64 = 60_000_000;
@@ -356,7 +384,8 @@ type Log = Rc<RefCell<Vec<String>>>;
 /// with a prefix in `faults` returns the fault of the first such prefix. A write is logged and returns a transport
 /// fault. Where `limit` is set, the first answered read sets the process's soft file size limit to [`LIMIT`].
 /// Where `lost` is set, the first failed read of the tick it names stores a lost call in its cell; the table
-/// numbers a tick by the census reads its log holds.
+/// numbers a tick by the census reads its log holds. `home` is what the table's open read of its region and
+/// account.
 struct FakeTable {
     log: Log,
     items: BTreeMap<String, Item>,
@@ -365,6 +394,13 @@ struct FakeTable {
     limit: bool,
     faults: Vec<(&'static str, Fault)>,
     lost: Option<(usize, Rc<Cell<Option<CallFaults>>>)>,
+    home: Option<Home>,
+}
+
+impl Homed for FakeTable {
+    fn home(&self) -> Option<Home> {
+        self.home.clone()
+    }
 }
 
 impl Exchange for FakeTable {
@@ -588,10 +624,16 @@ fn child_command(scratch: &Scratch, scenario: &str, stderr: Stdio) -> Command {
 }
 
 fn replace_directory(scratch: &Path, version: u64) {
+    rewrite_directory(scratch, |directory| directory["version"] = json!(version));
+}
+
+/// Puts the fixture's directory behind `edit` at the scratch directory's `directory.json`, whole: a staged
+/// file of mode 0600, renamed over the name.
+fn rewrite_directory(scratch: &Path, edit: impl FnOnce(&mut Value)) {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let mut directory: Value = serde_json::from_str(fixture::DIRECTORY).unwrap();
-    directory["version"] = json!(version);
+    edit(&mut directory);
     let staged = scratch.join(".directory.json.replaced");
     let mut file = fs::OpenOptions::new()
         .write(true)
@@ -3620,6 +3662,7 @@ mod runs {
             limit: scenario == "refused",
             faults: Vec::new(),
             lost: None,
+            home: home(&scenario),
         };
         let lost = Rc::new(Cell::new(None));
         let record = Item {
@@ -3636,7 +3679,7 @@ mod runs {
                 table.lost = Some((FAULTED_TICK, Rc::clone(&lost)));
                 Some(PAUSED_TICK)
             }
-            "regression" => {
+            "regression" | "homeless" | "elsewhere" | "other-region" | "older" | "same-version" => {
                 table.once.push("shard#1".to_owned());
                 None
             }
@@ -3757,6 +3800,19 @@ mod runs {
                     assert!(signal::stopping());
                     Ok((table, faults))
                 }
+                // The directory file changes behind the load and ahead of the loop's first read of it: to a
+                // lower version, or to another listing at the version the file had at the load.
+                "older" => {
+                    replace_directory(&scratch, 1);
+                    Ok((table, faults))
+                }
+                "same-version" => {
+                    rewrite_directory(&scratch, |directory| {
+                        directory["version"] = json!(2);
+                        directory["hosts"][1]["partition"] = json!(3);
+                    });
+                    Ok((table, faults))
+                }
                 _ => Ok((table, faults)),
             }
         };
@@ -3809,7 +3865,11 @@ mod runs {
         if scenario == "limited" {
             file_size_limit(None);
         }
-        let record = json!({ "exit": format!("{exit:?}"), "calls": *log.borrow() });
+        let record = json!({
+            "exit": format!("{exit:?}"),
+            "line": exit.to_string(),
+            "calls": *log.borrow(),
+        });
         fs::write(scratch.join("calls.json"), record.to_string()).unwrap();
         std::process::exit(i32::from(exit.code()));
     }
@@ -3970,8 +4030,8 @@ mod runs {
             while full.write(&vec![0; chunk]).is_ok() {}
         }
         // One page read from the head of the full pipe frees one buffer. The filler leaves exactly `room` bytes
-        // free in that buffer, the two lines a run prints ahead of its first tick.
-        let room = times.len() + opened(&scratch).len() + 1;
+        // free in that buffer, the three lines a run prints ahead of its first tick.
+        let room = times.len() + opened(&scratch).len() + 1 + UNBOUND.len() + 1;
         // SAFETY: `_SC_PAGESIZE` is a valid `sysconf` selector.
         let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap();
         assert!(room < page, "{room} bytes");
@@ -4032,6 +4092,8 @@ mod runs {
                 "{name}: {log}"
             );
             assert_eq!(log.matches("opened, TableId").count(), 1, "{name}: {log}");
+            assert_eq!(log.lines().nth(2), Some(UNBOUND), "{name}: {log}");
+            assert_eq!(log.matches("is bound to").count(), 1, "{name}: {log}");
 
             let (exit, calls) = calls(&scratch);
             assert_eq!(exit, json!("Stopped"));
@@ -5999,6 +6061,12 @@ mod long_ticks {
         idle: Rc<Cell<u8>>,
     }
 
+    impl Homed for Slow {
+        fn home(&self) -> Option<Home> {
+            None
+        }
+    }
+
     impl Exchange for Slow {
         fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
             self.reads.set(self.reads.get() + 1);
@@ -6780,6 +6848,12 @@ mod unread_shards {
         items: BTreeMap<String, Item>,
     }
 
+    impl Homed for Table {
+        fn home(&self) -> Option<Home> {
+            None
+        }
+    }
+
     impl Exchange for Table {
         fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
             self.reads.set(self.reads.get() + 1);
@@ -7280,3 +7354,6 @@ mod undecoded_lookups;
 
 #[path = "service/running_file.rs"]
 mod running_file;
+
+#[path = "service/bound.rs"]
+mod bound;

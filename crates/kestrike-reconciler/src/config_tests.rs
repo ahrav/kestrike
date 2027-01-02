@@ -1159,3 +1159,48 @@ fn a_bound_part_of_another_form_is_refused_by_the_part_s_name() {
     });
     assert!(load(&path).is_ok() && target(&path).is_ok());
 }
+
+/// The load holds the directory file to the member's two directory parts. A file below the stated version is
+/// refused, with both versions in its line; a file of the stated version is refused under another digest than
+/// the stated one, with both digests, and loads under the digest of its bytes; a file above the stated version
+/// loads under any digest. A load that compared the digest at every version would refuse the last file, and
+/// one that compared no digest would load the second.
+#[test]
+fn the_load_holds_the_directory_file_to_the_bound_s_version_and_digest() {
+    let scratch = Scratch::new("bound-directory");
+    let directory = scratch.path().join("directory.json");
+    let other = "5d41402abc4b2a76b9719d911017c5925d41402abc4b2a76b9719d911017c592";
+    let loaded = |version: u64, stated: u64, digest: Option<&str>| {
+        let path = scratch.config(|_| {});
+        scratch.directory(|directory| directory["version"] = json!(version));
+        let own = kestrike_aws::sha256_hex(&fs::read(&directory).unwrap());
+        let mut config: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        config["bound"] = bound();
+        config["bound"]["directory_version"] = json!(stated);
+        config["bound"]["directory_sha256"] = json!(digest.unwrap_or(&own));
+        let path = scratch.write("config.json", &config.to_string());
+        (
+            load(&path).map(|_| ()).map_err(|error| error.to_string()),
+            own,
+        )
+    };
+    let shown = directory.display();
+    assert_eq!(
+        loaded(6, 7, None).0,
+        Err(format!(
+            "configuration field \"bound.directory_version\": stated 7, directory file {shown} reads 6"
+        ))
+    );
+    let (refused, own) = loaded(7, 7, Some(other));
+    assert_eq!(
+        refused,
+        Err(format!(
+            "configuration field \"bound.directory_sha256\": stated {other} for version 7, directory file {shown} \
+             reads {own} at that version"
+        ))
+    );
+    assert_eq!(loaded(7, 7, None).0, Ok(()));
+    assert_eq!(loaded(8, 7, Some(other)).0, Ok(()));
+    assert_eq!(loaded(u64::MAX, 7, Some(other)).0, Ok(()));
+}

@@ -11,6 +11,12 @@ const STATUSES: usize = 6;
 /// Each `Fault::Transport` from `get` costs one tenth of a tick on the service clock.
 struct Silent(Rc<Cell<u64>>);
 
+impl Homed for Silent {
+    fn home(&self) -> Option<Home> {
+        None
+    }
+}
+
 impl Exchange for Silent {
     fn get(&mut self, _: &str) -> Result<Option<Item>, Fault> {
         self.0.set(self.0.get() + TICK_US / 10);

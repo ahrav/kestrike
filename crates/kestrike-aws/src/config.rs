@@ -87,7 +87,7 @@ impl Config {
     }
 }
 
-fn is_label(text: &str) -> bool {
+pub(crate) fn is_label(text: &str) -> bool {
     (1..=32).contains(&text.len())
         && text
             .bytes()
