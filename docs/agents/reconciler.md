@@ -6215,19 +6215,17 @@ section of the unit file states, so the service starts at each boot, and
 `--now` starts it at once. Run neither command on a host whose unit a hold
 of
 [step R1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore)
-holds, a restore's or a takeover's: read
+holds, a restore's, a takeover's or a stopped put-back's: read
 the unit's holds first, under the unit's lock kept through both commands,
 as that step states. A restore's hold waits for the `end` line of its own
-run, and a takeover's hold has no end. Run neither command while the wait
-of a stopped put-back
-([RB-activation step 11](../runbooks/failover/RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares))
-stands for the unit, and refer it to `{escalation_owner}`. A boot starts an
-enabled unit also where a runbook step stopped it, so that step disables
-the unit it holds. What the service manager keeps of a stopped unit's last
-run is stated under [Exit codes](#exit-codes): enablement at a later read
-shows nothing of it, since a unit that was enabled behind its stop reads
-`enabled` with no exit status, no start time and an empty `InvocationID`,
-and a `disable` behind a stop drops all three. The read that shows it is
+run, as a stopped put-back's does, and a takeover's hold has no end. A
+boot starts an enabled unit also where a runbook step stopped it, so that
+step disables the unit it holds. What the service manager keeps of a
+stopped unit's last run is stated under [Exit codes](#exit-codes):
+enablement at a later read shows nothing of it, since a unit that was
+enabled behind its stop reads `enabled` with no exit status, no start time
+and an empty `InvocationID`, and a `disable` behind a stop drops all
+three. The read that shows it is
 `systemctl show -p ExecMainStatus -p ExecMainStartTimestamp -p InvocationID kestrike-reconciler`,
 whose empty `InvocationID` says that nothing was kept. The runbooks read
 those values of a stopped unit, so enable the unit on each host that runs
@@ -6366,7 +6364,9 @@ reads of the last `status.json` that
 under "What the code does": `part.owners_ended` beside
 `part.flags.store`, and `directory_read`. Restart the unit
 (`systemctl restart kestrike-reconciler`), since without a restart the
-former file runs until its next exit. Read the new run as step 3 of
+former file runs until its next exit. Ahead of that command read the
+unit's holds under its lock, as the status reader entry does ahead of each
+restart, and restart nothing under a hold. Read the new run as step 3 of
 `docs/runbooks/failover/RB-control-plane.md` reads a start. Where the new
 run prints its `status_schema=` line, take its running-file record, also
 where a record of the status reader entry covers the file: that step
@@ -6383,8 +6383,8 @@ staged name, and the second name of the replaced file, the rename and the
 reads at the path follow. The kept unit file, the reload, the restart and
 the running-file record of the run behind it come next. Behind a
 new run that ended ahead of its `status_schema=` line, the entry's
-put-back, or its stop over a replaced build that was ruled out, takes the
-place of that order. Each second block below is the one
+put-back, or its stopped put-back for a replaced build that was ruled out,
+takes the place of that order. Each second block below is the one
 other order: it installs over a unit that it stopped under the same lock.
 The unit file that goes back holds `LimitCORE=1` in its
 `[Service]` section, whichever build it starts: a kept unit file that

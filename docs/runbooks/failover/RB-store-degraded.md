@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 105 |
+| Revision | 106 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -767,11 +767,17 @@ them.
   `to:<host>:`, the name of the host the zone goes to as the fleet's records hold it, ahead of the login and the start time. A login
   holds no `:`, so no other run's word opens with `to:`: the file itself tells a takeover's hold from a
   restore's and names the host on which the zone's reconciler is to be read. This step's Rollback meets it
-  as a hold of another run, and no decision under this step's Retry or reconcile ends it.
+  as a hold of another run, and no decision under this step's Retry or reconcile ends it. A `<run>` word
+  that opens with `out:`, ahead of the login and the start time, is that of a stopped put-back of
+  [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares):
+  that entry alone, whoever takes it up, goes on under the word and ends its hold, no decision under this
+  step's Retry or reconcile does, its `returned` states the boot setting alone and no issued start, and
+  since it reads no table, no line of it asks for the table check of
+  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service).
 
   Each field is one word, and a line with another count of words is a line of another form. `<run>` is a
   word that no other run in the file uses, the operator's login joined by `-` to the run's start time,
-  behind `to:<host>:` for a takeover's run alone. A run whose
+  behind `to:<host>:` for a takeover's run alone and behind `out:` for a stopped put-back's. A run whose
   name already stands in the file from another run takes another name ahead of its `hold` line, and a run
   uses one name in its `hold`, `held` and `end` lines, also where it resumes from a lost shell. A lost
   shell that still runs keeps the lock it took, and this step's Retry or reconcile ends it first. `<time>` is
@@ -1005,10 +1011,7 @@ them.
   R1's evidence and step 3's evidence, including the records of checked starts. Require each outstanding run's reply
   to show its recorded `TableId` before the enable and the start. Omit the check for earlier runs only when those
   records account for them and show no outstanding return. This rollback still requires `describe-table` to show the
-  `TableId` it recorded. Where the wait of a stopped put-back
-  ([RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares))
-  stands for this unit, refuse the return as behind a refused table check, and refer it to `{escalation_owner}`.
-  Decide the return from the table, jobs, state and exit records before either act. If the
+  `TableId` it recorded. Decide the return from the table, jobs, state and exit records before either act. If the
   table check refuses, or if a start owed by the saved state is refused for an exit, an unread outcome or a unit not
   shown stopped, enable nothing and start nothing. Under this run's written hold, confirm `disabled`, using the
   Action's disable, sync and read-back if needed. Refer a table refusal as step 3 states and a refused stop outcome to
