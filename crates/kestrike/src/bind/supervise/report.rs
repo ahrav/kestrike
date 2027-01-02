@@ -34,6 +34,15 @@ use super::super::mappings::STAGING_SUFFIX;
 /// The name of the report file in the state directory.
 pub const REPORT_NAME: &str = "report";
 
+#[cfg(test)]
+thread_local! {
+    /// The bytes of each report that an [`install`] of the calling thread renamed into place, in the
+    /// installs' order: what a supervision's writer installed, kept by the install itself and apart from
+    /// what a reader of the file saw between two installs. A case empties the list and takes it.
+    pub(super) static INSTALLED: std::cell::RefCell<Vec<Vec<u8>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Replaces the report file of `state` with `report`, the bytes of one sealed host report (REPORT-WHOLE). An
 /// entry at the staging name that is no directory is one an earlier install left ahead of its rename, and is
 /// removed first.
@@ -65,6 +74,10 @@ pub(super) fn install(state: &HeldDirectory, report: &[u8]) -> io::Result<()> {
     if installed.is_err() {
         // A staging file whose removal fails as well stands until the next install, which removes it first.
         let _ = state.unlink(&staging);
+    }
+    #[cfg(test)]
+    if installed.is_ok() {
+        INSTALLED.with_borrow_mut(|installed| installed.push(report.to_vec()));
     }
     installed
 }

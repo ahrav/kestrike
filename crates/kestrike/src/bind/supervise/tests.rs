@@ -47,7 +47,7 @@ use super::super::walk::leader_start_tick;
 use super::child::{Child, HELD, Launch, file_sha256, launch};
 use super::reader::Exposed;
 use super::record::{Record, emptied_in_place, label_form, reset_files};
-use super::report::REPORT_NAME;
+use super::report::{INSTALLED, REPORT_NAME};
 use super::shell::{DRAIN, LEFT, OFFERS, PLANT, Plant, reading, taken};
 use super::{
     EndLabel, Exited, Failed, IMAGE_WAIT, KILL_NAME, LABELS, OPEN_NAME, POLICY, Program,
@@ -5386,6 +5386,10 @@ struct Sealed {
     idle_us: u64,
     /// The reading behind the script's last look at the file.
     stopped_us: u64,
+    /// Each report the writer installed in the supervision, in the installs' order, as the writer's own hand
+    /// kept its bytes (`INSTALLED` of `report`) and a reader of its own accepted them, whatever the script
+    /// read of the file ([`written`]).
+    installed: Vec<HostReport>,
 }
 
 /// One supervision of a keyed stage under the shell's own policy ([`POLICY`]), a first backoff of 1 s that
@@ -5400,7 +5404,9 @@ struct Sealed {
 /// by the script ahead of each look and behind the last one. Where a look adds a report, the reading ahead
 /// of the look before it is kept for that report, and for a report the first look adds, the reading ahead
 /// of the supervision; the longest span between two successive readings is kept as well ([`stalled`],
-/// [`skipped`]).
+/// [`skipped`]). The shell runs on the calling thread, where the writer's own hand keeps the bytes of each
+/// report it installs (`INSTALLED` of `report`): the list is emptied ahead of the supervision and taken
+/// behind its end, each report of it read by a reader of its own ([`written`]).
 fn sealed_run(
     tag: &str,
     acts: &[String],
@@ -5423,6 +5429,7 @@ fn sealed_run(
         said: &|_| (),
     };
     let read = OnceLock::new();
+    INSTALLED.take();
     let mut looked_us = boot_us();
     let (ended, said) = ran(&stage, &acts, &staging, |stage| {
         let (mut taken, mut behind_us, mut idle_us) = (Taken::default(), Vec::new(), 0);
@@ -5456,6 +5463,12 @@ fn sealed_run(
         .find(|line| line.starts_with("status "))
         .map(at_us);
     let told = stage.told();
+    let accepted = |bytes: Vec<u8>| {
+        let accepted = Reader::default().accept(&bytes, |_| Some(ReportKey::derive(&HOST_KEY)));
+        accepted
+            .unwrap_or_else(|refused| panic!("the reader refuses an installed report: {refused:?}"))
+    };
+    let installed = INSTALLED.take().into_iter().map(accepted).collect();
     Sealed {
         stage,
         reports,
@@ -5466,6 +5479,7 @@ fn sealed_run(
         followed_us,
         idle_us,
         stopped_us,
+        installed,
     }
 }
 
@@ -5704,8 +5718,39 @@ fn stalled(sealed: &Sealed) -> Option<String> {
     })
 }
 
-/// Why the reports of `sealed` may lack a report that the report's writer sealed and its script missed,
-/// and `None` where the reports have no gap or the readings show that the script missed none. The report
+/// Why the writer of `sealed` fails its case, and `Ok` for a writer that left nothing out. The writer's own
+/// hand kept each report it installed (`INSTALLED` of `report`, [`sealed_run`]), and no stall of the script
+/// changes that list. The list is one boot's from its first report, sequence 1, with sequence numbers that
+/// rise by one, and each report the script read is one of the list. [`decided`] holds every supervision to
+/// this, one that it then runs again among them: a writer that left a sequence number out fails its case
+/// also where the script stood still in that supervision, and a supervision is run again only for a report
+/// that the list holds and the script's reports lack ([`skipped`]).
+fn written(sealed: &Sealed) -> Result<(), String> {
+    let numbers: Vec<u64> = (sealed.installed.iter())
+        .map(|report| report.sequence)
+        .collect();
+    let one_boot = |pair: &[HostReport]| pair[0].writer == pair[1].writer;
+    let whole = numbers.iter().copied().eq(1..=numbers.len() as u64);
+    if !whole || !sealed.installed.windows(2).all(one_boot) {
+        return Err(format!(
+            "the writer installed {numbers:?}, which is no run of one boot from 1 that rises by one"
+        ));
+    }
+    let foreign = |read: &&HostReport| !sealed.installed.contains(read);
+    match sealed.reports.iter().find(foreign) {
+        Some(read) => Err(format!(
+            "the script read a report {} that is none of those the writer installed, {numbers:?}",
+            read.sequence
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Why the reports of `sealed` lack a report that the report's writer installed and its script missed,
+/// and `None` where the script read each report of the writer's list up to the last it read, or the
+/// readings show that the script missed none. The writer's list says what was installed ([`written`]): a
+/// report of it below the last that the script read, which the script's reports lack, is one that the
+/// script missed. The report
 /// file holds the latest seal alone, so a script that stood still across two seals reads reports that skip
 /// a sequence number, or a first report that is not the boot's first, whose sequence is 1. The missed
 /// report and the one behind it were then both installed between the reads of two successive looks, or
@@ -5716,18 +5761,26 @@ fn stalled(sealed: &Sealed) -> Option<String> {
 /// those installs one is half of that distance at the least, which is more than a third of a period while
 /// the work between a seal's reading and its install stays under a third of one. With no stall two
 /// readings stand a few milliseconds apart. The span kept is the supervision's longest, wherever it stood,
-/// so the readings do not say where a gap came from: a supervision whose reports have a gap and whose
+/// so the readings do not say where a gap came from: a supervision whose script missed a report and whose
 /// longest span passes that third is run again, whether the script stood still at the gap or elsewhere. A
-/// gap in a supervision whose readings all stood close is the writer's, under that bound on a turn's work:
-/// this reading then says nothing of it, and a supervision that is decided with such a gap ([`decided`])
-/// fails a case that holds its reports to a run with no gap from the boot's first.
+/// report that the script missed in a supervision whose readings all stood close was installed nearer to
+/// the next one than that bound on a turn's work allows: this reading then says nothing of it, and a
+/// supervision that is decided with such a gap ([`decided`])
+/// fails a case that holds its reports to a run with no gap from the boot's first. A number that the
+/// writer's list lacks as well is no report that the script missed: [`written`] fails the case for it.
 fn skipped(sealed: &Sealed) -> Option<String> {
-    let skips = |pair: &[HostReport]| pair[1].sequence > pair[0].sequence + 1;
-    let begun = (sealed.reports.first()).is_some_and(|report| report.sequence > 1);
-    let idle = sealed.idle_us > STATUS_US / 3 && (begun || sealed.reports.windows(2).any(skips));
+    let last = (sealed.reports.last()).map_or(0, |report| report.sequence);
+    let missed: Vec<u64> = (sealed.installed.iter())
+        .filter(|installed| installed.sequence < last && !sealed.reports.contains(installed))
+        .map(|installed| installed.sequence)
+        .collect();
+    let idle = sealed.idle_us > STATUS_US / 3 && !missed.is_empty();
     idle.then(|| {
         let apart_us = sealed.idle_us;
-        format!("the reports lack a sequence number, and two readings stood {apart_us} us apart")
+        format!(
+            "the script missed the reports {missed:?} that the writer installed, and two readings stood \
+             {apart_us} us apart"
+        )
     })
 }
 
@@ -5742,11 +5795,15 @@ fn no_premise(_: &Sealed) -> Option<String> {
 /// where its script may have missed a report ([`skipped`]), which every case reads, since each holds its
 /// reports to a run with no gap, or where `undecided` reads that the supervision missed the case's own
 /// premise: [`stalled`] for a supervision that reads an ended child's entry leave the reports, [`lapsed`]
-/// for one of refusals at every start, [`no_premise`] for every other.
+/// for one of refusals at every start, [`no_premise`] for every other. Each supervision is first held to
+/// what its writer installed ([`written`]), one that decided nothing among them, so no supervision is run
+/// again for a sequence number that its writer left out.
 ///
 /// # Panics
 ///
-/// Where the third supervision decided nothing either, with the readings of all three. The readings do not
+/// Where a supervision's writer left a sequence number out or installed no report that its script read, at
+/// that supervision and with the writer's list. Where the third supervision decided nothing either, with
+/// the readings of all three. The readings do not
 /// say whether the host or the shell was late, and the panic names neither.
 fn decided(
     tag: &str,
@@ -5756,6 +5813,9 @@ fn decided(
     let mut readings = Vec::new();
     for supervision in 1..=3 {
         let sealed = run(&format!("{tag}-{supervision}"));
+        if let Err(left_out) = written(&sealed) {
+            panic!("supervision {supervision}: {left_out}");
+        }
         match skipped(&sealed).or_else(|| undecided(&sealed)) {
             None => return sealed,
             Some(stall) => readings.push(stall),
@@ -6145,6 +6205,117 @@ fn the_script_of_a_refusal_at_every_start_reads_on_behind_a_report_whose_entry_i
         );
     }
     assert!(bare_behind_a_refusal(&reports), "{}", shown(&reports));
+}
+
+/// A supervision is held to what its writer installed, whether or not it is run again, and is run again
+/// only for a report that its script alone missed. Each row gives [`decided`] up to three supervisions made
+/// by hand from five reports of one sealer: the sequence numbers the script read, those the writer
+/// installed, and whether two readings of the script stood further apart than a third of a status period.
+/// A writer that left 3 out beside a script that stood still fails the case at that supervision, and no
+/// second one is made. A script that alone missed 3 while it stood still is run again, and the whole
+/// second supervision is the one returned. A script that missed 3 beside close readings is returned as it
+/// is, for its case to fail on the gap. A writer that left 3 out beside close readings fails the case at
+/// once. Three supervisions whose scripts each missed a report are the most: the case fails behind the
+/// third. A judgment that read the script's reports alone would throw the first row's supervision away and
+/// return the whole one behind it.
+#[test]
+fn a_supervision_is_held_to_what_its_writer_installed_and_run_again_only_for_what_its_script_missed()
+ {
+    let stage = Stage::keyed("supervise-decided-writer");
+    let mut over = sealer_over(&stage);
+    let sealed: Vec<HostReport> = (1..=5)
+        .map(|nth| sealed_report(&mut over, &stage, nth, &[]))
+        .collect();
+    let laid = RefCell::new(Vec::new());
+    let supervision = |tag: &str, (read, installed, still): (&[u64], &[u64], bool)| {
+        let of = |sequence: &u64| sealed[usize::try_from(*sequence).unwrap() - 1].clone();
+        let reports: Vec<HostReport> = read.iter().map(of).collect();
+        let stage = Stage::keyed(tag);
+        laid.borrow_mut().push(stage.dir.clone());
+        Sealed {
+            stage,
+            behind_us: vec![0; reports.len()],
+            reports,
+            told: Vec::new(),
+            aged_us: None,
+            ended_us: None,
+            followed_us: None,
+            idle_us: if still { STATUS_US } else { 0 },
+            stopped_us: 0,
+            installed: installed.iter().map(of).collect(),
+        }
+    };
+    type Made<'m> = (&'m [u64], &'m [u64], bool);
+    let whole: Made<'_> = (&[1, 2, 3, 4, 5], &[1, 2, 3, 4, 5], false);
+    let missed: Made<'_> = (&[1, 2, 4, 5], &[1, 2, 3, 4, 5], true);
+    // Each row: the supervisions it has to give, how many of them are made, and the sequence numbers of
+    // the supervision returned or a part of the failure's words.
+    type Row<'r> = (&'r str, &'r [Made<'r>], usize, Result<&'r [u64], &'r str>);
+    let rows: [Row<'_>; 5] = [
+        (
+            "the writer left 3 out and the script stood still",
+            &[(&[1, 2, 4, 5], &[1, 2, 4, 5], true), whole],
+            1,
+            Err("the writer installed [1, 2, 4, 5]"),
+        ),
+        (
+            "the script alone missed 3 while it stood still",
+            &[missed, whole],
+            2,
+            Ok(&[1, 2, 3, 4, 5]),
+        ),
+        (
+            "the script missed 3 beside close readings",
+            &[(&[1, 2, 4, 5], &[1, 2, 3, 4, 5], false), whole],
+            1,
+            Ok(&[1, 2, 4, 5]),
+        ),
+        (
+            "the writer left 3 out beside close readings",
+            &[(&[1, 2, 4, 5], &[1, 2, 4, 5], false), whole],
+            1,
+            Err("the writer installed [1, 2, 4, 5]"),
+        ),
+        (
+            "three scripts that each missed 3",
+            &[missed, missed, missed, whole],
+            3,
+            Err("three supervisions decided nothing"),
+        ),
+    ];
+    for (name, gives, makes, wants) in rows {
+        let mut made = 0;
+        let ruled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            decided("supervise-decided", no_premise, |tag| {
+                made += 1;
+                supervision(tag, gives[made - 1])
+            })
+        }));
+        let read = |sealed: Sealed| -> Vec<u64> {
+            sealed
+                .reports
+                .iter()
+                .map(|report| report.sequence)
+                .collect()
+        };
+        let words = |panic: Box<dyn std::any::Any + Send>| {
+            let words = panic.downcast_ref::<String>();
+            words.cloned().unwrap_or_default()
+        };
+        let ruled = ruled.map(read).map_err(words);
+        match (&ruled, wants) {
+            (Ok(read), Ok(wanted)) => assert_eq!(read, wanted, "{name}"),
+            (Err(words), Err(part)) => assert!(words.contains(part), "{name}: {words}"),
+            _ => panic!("{name}: {ruled:?}"),
+        }
+        assert_eq!(made, makes, "{name}: {ruled:?}");
+        // A stage that was dropped under a failure's unwinding left its directory.
+        for dir in laid.take() {
+            if dir.exists() {
+                fs::remove_dir_all(&dir).unwrap();
+            }
+        }
+    }
 }
 
 /// Whether `entry` reads the metadata label `unsupported` under the phase `phase`.
