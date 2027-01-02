@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Duration;
 
-use crate::paths::tests::Scratch;
+use crate::paths::tests::{Scratch, private_dir};
 use crate::restart::{bounded, shell_word};
 use crate::rust_lane::tree::{EVIDENCE_LIMIT, Tree as Held};
 use crate::rust_lane::{LIMIT, led_by};
@@ -84,8 +84,13 @@ exit 1
 const INSIDE: Duration = LIMIT.saturating_sub(Duration::from_secs(10));
 
 /// A directory of one case under the cases' scratch root, which the helper removes when it drops.
+/// It holds the directory `tmp`, the `TMPDIR` of each program the case starts, which is made here
+/// with mode 0700 whatever the process's file mode creation mask is: the tool behind `record`
+/// refuses a scratch directory that its group or other users can write.
 fn case_scratch() -> Scratch {
-    Scratch::within(scratch_root(), "install-outside")
+    let scratch = Scratch::within(scratch_root(), "install-outside");
+    private_dir(&scratch.0.join("tmp")).expect("the case's temporary directory is made");
+    scratch
 }
 
 /// The checkout's `crates/spdk-sys`.
@@ -133,15 +138,23 @@ fn same(found: &[u8], asked: &[u8], what: &str) {
     );
 }
 
-/// A start of the program `name` for a case. Its `TMPDIR` is a directory of the case's scratch, so
-/// what a script makes with `mktemp` stands under the case and goes with it, whatever the test
-/// process's own `TMPDIR` names. `BASH_ENV` is unset, so a `bash` of the case sources no file that
-/// the test process's environment names.
+/// A start of the program `name` for a case. Its `TMPDIR` is the directory `tmp` of the case's
+/// scratch, so what a script makes with `mktemp` stands under the case and goes with it, whatever
+/// the test process's own `TMPDIR` names. The Bash controls that the test process's environment
+/// may hold are taken out, so a `bash` of the case sources no file and takes no option from it.
 fn program(name: &str, scratch: &Scratch) -> Command {
-    let tmp = scratch.0.join("tmp");
-    fs::create_dir_all(&tmp).expect("the case's temporary directory is made");
     let mut command = Command::new(name);
-    command.env("TMPDIR", tmp).env_remove("BASH_ENV");
+    command.env("TMPDIR", scratch.0.join("tmp"));
+    for control in [
+        "BASH_ENV",
+        "CDPATH",
+        "SHELLOPTS",
+        "BASHOPTS",
+        "BASH_XTRACEFD",
+        "POSIXLY_CORRECT",
+    ] {
+        command.env_remove(control);
+    }
     command
 }
 
