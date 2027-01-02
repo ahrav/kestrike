@@ -17,13 +17,13 @@
 //! the directory or below it: a recursive removal enters a mounted directory and unlinks what
 //! stands behind it, a bound directory of another tree among it. The drop then leaves the tree in
 //! place and says nothing, and `removed` returns an error that names the mount point. A table that
-//! does not read, that holds no line, or that holds a line whose mount point does not decode to an
-//! absolute path counts as a mount found. The refusal is every value's whose directory encloses
-//! the mount point: a suite's value leaves its tree while a mount stands below a row's directory
-//! inside it, whether the row's value still holds its path or gave it up. The table is a
-//! snapshot: the look does not show a mount made between the read and the removal, as another
-//! thread of the process can make one. On a host that is not Linux, which serves no such table
-//! and on which no case mounts, a removal is the removal by name.
+//! does not read, that holds no line, that ends inside a line, or that holds a line whose mount
+//! point does not decode to an absolute path counts as a mount found. The refusal is every
+//! value's whose directory encloses the mount point: a suite's value leaves its tree while a mount
+//! stands below a row's directory inside it, whether the row's value still holds its path or gave
+//! it up. The table is a snapshot: the look does not show a mount made between the read and the
+//! removal, as another thread of the process can make one. On a host that is not Linux, which
+//! serves no such table and on which no case mounts, a removal is the removal by name.
 //!
 //! The entries `new` and `within` check the lineage of the parent they make the directory in. The
 //! check is a reading of each member's reported owner id and mode bits, as this process sees
@@ -458,48 +458,47 @@ fn mounts() -> io::Result<Vec<u8>> {
 
 /// `removed_under` removes the tree at `made`, the path a scratch was made at, where `table`, the
 /// bytes of [`MOUNTS`] as [`mounts`] read them, names no mount point at that directory or below
-/// it ([`mount_free`]). It judges the table against the directory's resolved path, since the
-/// table names each mount point with its links resolved. Where it refuses, it has unlinked
-/// nothing. An entry at `made` that is no directory, as a link a holder put there, is removed as
-/// it stands, with no look: the removal enters no directory through it.
+/// it ([`mount_free`]). It judges the table against the resolved path of `made`, since the
+/// table names each mount point with its links resolved and a scratch can stand below a link.
+/// Every removal passes the look: where it refuses, it has unlinked nothing.
 ///
 /// # Errors
 ///
-/// `removed_under` returns the error of the entry's status or of the directory's resolution, of
-/// the kind `NotFound` where no entry stands at `made`; the error in `table`, with the table's
-/// name ahead of it; the refusal of [`mount_free`]; and otherwise the error of the tree's removal.
+/// `removed_under` returns the error of the path's resolution, of the kind `NotFound` where no
+/// entry stands at `made`; the error in `table`, with the table's name ahead of it; the refusal
+/// of [`mount_free`]; and otherwise the error of the tree's removal.
 pub(super) fn removed_under(made: &Path, table: io::Result<Vec<u8>>) -> io::Result<()> {
-    if fs::symlink_metadata(made)?.is_dir() {
-        let root = made.canonicalize()?;
-        let table = table.map_err(|error| {
-            let said = format!(
-                "{MOUNTS}: {error}; {} is not removed behind a mount table that does not read",
-                root.display()
-            );
-            io::Error::new(error.kind(), said)
-        })?;
-        mount_free(&root, &table)?;
-    }
+    let root = made.canonicalize()?;
+    let table = table.map_err(|error| {
+        let said = format!(
+            "{MOUNTS}: {error}; {} is not removed behind a mount table that does not read",
+            root.display()
+        );
+        io::Error::new(error.kind(), said)
+    })?;
+    mount_free(&root, &table)?;
     fs::remove_dir_all(made)
 }
 
 /// `mount_free` passes `table`, a mount table in the form of [`MOUNTS`], where it holds a line,
-/// parses whole and names no mount point at `root` or below it. A thread always has its root
-/// mount, so a table of no line is no table read whole. A line parses where its fifth field, the
-/// mount point, decodes ([`unescaped`]) to an absolute path. The mount point is compared with
+/// ends in a line feed, parses whole and names no mount point at `root` or below it. A thread
+/// always has its root mount, so a table of no line is no table read whole, and the kernel ends
+/// each line with a line feed, so a table that ends otherwise was cut inside a line. A line
+/// parses where its fifth field, the mount point, decodes ([`unescaped`]) to an absolute path.
+/// A table cut at the end of a line reads as a whole one. The mount point is compared with
 /// `root` by path components, each as its bytes, so a sibling whose name begins with the root's
 /// name is no mount below the root, and the root itself as a mount point is one.
 ///
 /// # Errors
 ///
 /// `mount_free` returns an error of the kind `ResourceBusy` that names the first mount point it
-/// finds at `root` or below it, and one of the kind `InvalidData` for a table of no line and at
-/// the first line that does not parse.
+/// finds at `root` or below it, and one of the kind `InvalidData` for a table of no line, for
+/// one that does not end in a line feed and at the first line that does not parse.
 fn mount_free(root: &Path, table: &[u8]) -> io::Result<()> {
     let unparsed = || {
         let said = format!(
-            "{MOUNTS} holds no line, or a line whose mount point does not decode to an absolute \
-             path; {} is not removed behind such a table",
+            "{MOUNTS} holds no line, ends inside a line, or holds a line whose mount point does \
+             not decode to an absolute path; {} is not removed behind such a table",
             root.display()
         );
         io::Error::new(io::ErrorKind::InvalidData, said)
@@ -508,7 +507,7 @@ fn mount_free(root: &Path, table: &[u8]) -> io::Result<()> {
         .split(|byte| *byte == b'\n')
         .filter(|line| !line.is_empty())
         .peekable();
-    if lines.peek().is_none() {
+    if lines.peek().is_none() || !table.ends_with(b"\n") {
         return Err(unparsed());
     }
     for line in lines {

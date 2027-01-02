@@ -13,11 +13,13 @@ The decision. Both removals go through one entry of the helper,
 where the table names a mount point at the scratch's directory or below
 it. The drop then leaves the tree in place and says nothing, and
 `removed` returns an error that names the mount point. A table that does
-not read, that holds no line, or that holds a line whose mount point does
-not decode to an absolute path counts as a mount found. Each mount point
-is unescaped ahead of the comparison and compared by path components, as
-bytes, with the directory's resolved path. `released` and `disowned`
-remove nothing and stay as they were.
+not read, that holds no line, that ends inside a line, or that holds a
+line whose mount point does not decode to an absolute path counts as a
+mount found. Each mount point is unescaped ahead of the comparison and
+compared by path components, as bytes, with the made path's resolved
+form. Every removal passes the look: the entry holds one removal and no
+road to it beside the look. `released` and `disowned` remove nothing and
+stay as they were.
 
 The refusal is every value's whose directory encloses the mount point. A
 suite's value around a row's directory leaves its tree while a mount
@@ -55,12 +57,17 @@ Four choices, each with its reason:
 
 What the look does not show: a mount made between the read and the
 removal, as another thread of the process can make one. Nothing is built
-for it.
+for it. Three more roads are not held. A table cut at the end of a line
+with no error reads as a whole one. A stand-in at the table's name, as a
+file bound over it, is read as the table. A mount over a directory above
+the scratch puts another tree at the made path, and the helper removes by
+that path and holds no identity of its directory.
 
 The cases. The library's cases of `removed_under` hold the rule over a
 mount table handed in as bytes, on every host and in every lane: the
-escapes, a sibling whose name begins with the scratch's name, the
-scratch's own directory, and a table that does not read or parse. Four
+escapes, a scratch made through a link, a sibling whose name begins with
+the scratch's name, the scratch's own directory, and a table that does
+not read or parse or that is cut inside a line. Four
 cases of the `tools` test target
 (`crates/kestrike-tools/tests/paths/mount.rs`) bind an outside
 directory below a scratch in a user and mount namespace of their own and
