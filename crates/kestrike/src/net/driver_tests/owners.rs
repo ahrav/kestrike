@@ -2416,6 +2416,8 @@ fn purge_of(version: u64) -> Request {
 /// A service that only purges reaches the owner that serves behind the slot's second move. Behind [`the_slot_moves`] endpoint 1's owner stops, endpoint 0's owner acknowledges one purge and stops for good, and endpoint 1's address serves again under a third tenure. The service then submits purges one behind the other, each with a deadline of 50,000 microseconds, until one is acknowledged, 40 at the most. With `get`, one get goes ahead of them.
 ///
 /// The first acknowledged purge comes from endpoint 1 under the third tenure, and at most one purge goes ahead of it. Worked by hand from the fixtures' client, for the run with no get: no question left before, so the first purge's question is due 9 ms behind its admission and no question interval holds it back. That question gives endpoint 1's record a deadline one opening time of 25 ms later, so its session is opened 34 ms behind the admission, and the next question, 24 ms behind the first, leaves it that earlier deadline. The link drops nothing, so the handshake ends inside one bootstrap resend of 5 ms. The route moves at 39 ms at the latest, inside the first purge's 50 ms. A driver that shows endpoint 1 nothing leaves all 40 at the owner that stopped, and one that counts an expired purge as silence opens the session behind the first deadline, with two purges ahead.
+///
+/// The successor then stops taking turns, and the silence of a get begins the slot's recovery by the leaving of endpoint 1, whose session a question's deadline had opened. A mark of that deadline that outlives the opening begins none.
 fn a_purge_reaches_the_successor_behind_a_second_move(get: bool) {
     owners(0x6E1B, &a_pair_and_one()[..1], 2, 3, |mut scene| {
         the_slot_moves(&mut scene);
@@ -2450,6 +2452,16 @@ fn a_purge_reaches_the_successor_behind_a_second_move(get: bool) {
         );
         let sent = [0, 1].map(|at: usize| scene.cells[at].invalidates.len() as u64);
         assert_eq!(sent, [1 + ahead, 1], "a purge left in a second INVALIDATE");
+        scene.until(8_000, "the former owner's endpoint backs off", |scene| {
+            down(scene, 0).is_some_and(|next| next >= scene.now() + 3 * OPEN_US)
+        });
+        let left_us = the_serving_owner_leaves(&mut scene, 1, key(102));
+        let former = scene.driver.record_of(0);
+        assert_eq!(
+            (former.failed, down(&scene, 0)),
+            (0, Some(left_us + OPEN_US)),
+            "the recovery that the successor's own leaving begins"
+        );
     });
 }
 
@@ -2536,7 +2548,7 @@ fn negative_control_a_showing_for_each_purge_that_waits_opens_the_standby_more_o
 ///
 /// The purge's question is due 9 ms behind its admission and leaves endpoint 1's record up with its deadline at `opens_us`, where the due tick then opens it; the HELLO leaves one round later. Worked by hand: a purge at 140 ms asks at 149 ms, and one opening time of 25 ms behind that is 174 ms, so the deadline of 150 ms comes first. A purge at 100 ms asks at 109 ms, and the question's own deadline at 134 ms comes ahead of the get's.
 ///
-/// Where `moves`, another client that shares the route table takes the slot above both endpoints between the question's two reads of the route, and the purge's deadline comes one round behind the question, so it ends `Expired` ahead of the end of its session. Neither endpoint's record leaves up by the question. A question that takes the asking endpoint's record down there begins a standby recovery, which opens endpoint 1 one opening time behind the question.
+/// Where `moves`, another client that shares the route table takes the slot above both endpoints between the question's two reads of the route, and the purge's deadline comes one round behind the question, so it ends `Expired` ahead of the end of its session. Neither endpoint's record leaves up by the question, and endpoint 0, which asks, gets no deadline of its own. A question that takes the asking endpoint's record down there begins a standby recovery, which opens endpoint 1 one opening time behind the question.
 fn a_purge_beside_a_silence_deadline(purged_us: u64, opens_us: u64, moves: bool) {
     let _act = moves.then(|| plant(Plant::RouteMovesInTheQuestion));
     let policy = SessionPolicy {
@@ -2587,8 +2599,11 @@ fn a_purge_beside_a_silence_deadline(purged_us: u64, opens_us: u64, moves: bool)
             "the standby's deadline in the turn of the question"
         );
         assert_eq!(
-            (scene.driver.record_of(0).up(), bound(&scene)),
-            (true, Some(if moves { 3 } else { 2 })),
+            (scene.driver.record_of(0).standing, bound(&scene)),
+            (
+                Standing::Up { silence_us: None },
+                Some(if moves { 3 } else { 2 })
+            ),
             "the asking endpoint's record and the route in the turn of the question"
         );
         let hellos = scene.cells[1].hellos.len();
@@ -2650,7 +2665,10 @@ fn a_standby_behind_a_purges_question(shows: Shows) -> [Standing; 3] {
     owners(0x6E22, &one_slot(&[1, 0]), 2, 2, |mut scene| {
         scene.launch(0, (SHARDS[0], 1, 0));
         let mut ready = None;
-        while !scene.serves(0) {
+        for _ in 0..400 {
+            if scene.serves(0) {
+                break;
+            }
             scene.round();
             scene.cells[0].net.borrow_mut().retain(0, |bytes| {
                 let header = Message::decode(0, 0, 0, bytes).header;
@@ -2660,6 +2678,7 @@ fn a_standby_behind_a_purges_question(shows: Shows) -> [Standing; 3] {
                 true
             });
         }
+        assert!(scene.serves(0), "the first owner serves within 400 rounds");
         scene.launch(1, (SHARDS[0], 2, 0));
         scene.until(2_000, "the second owner's READY", |scene| scene.serves(1));
         (scene.cells[0].silent, scene.cells[1].silent) = (true, true);
@@ -2743,11 +2762,11 @@ fn a_refusal_and_a_datagram_behind_a_purges_question_act_on_the_standbys_record_
     );
 }
 
-/// The due tick at a question's deadline is a leaving, and where the holder lost its session by then, the recovery that begins there costs the holder one opening time at the most. Behind [`the_slot_moves`] endpoint 1's owner takes no turn more, endpoint 0's owner writes no coverage page, and a purge waits at endpoint 0. Its question at 9 ms sets endpoint 1's deadline at 34 ms. At 20 ms endpoint 0's session ends as a spent send sequence ends it, so its record reads up over no session and no endpoint holds the route. Every time here counts from the purge's admission.
+/// The opening at a deadline that a question alone set begins no standby recovery, so a holder that lost its session by then keeps its record and its opening at once. Behind [`the_slot_moves`] endpoint 1's owner takes no turn more, endpoint 0's owner writes no coverage page, and a purge waits at endpoint 0. Its question at 9 ms sets endpoint 1's deadline at 34 ms. At 20 ms endpoint 0's session ends as a spent send sequence ends it, so its record reads up over no session and no endpoint holds the route. Every time here counts from the purge's admission.
 ///
-/// Worked by hand: at 34 ms endpoint 1 is opened, and the recovery that its leaving begins takes endpoint 0's record down for one opening time, to 59 ms. A purge of another key at 40 ms is refused by both endpoints and ends `OwnerUnavailable` in its first turn, as it does with no recovery, where its refusal for no session would open endpoint 0 at 40 ms. Here endpoint 0 is opened at 59 ms, no later than one opening time behind that purge, and its owner acknowledges the next one. A recovery that leaves endpoint 0 down past that time fails the case.
+/// Worked by hand: the question at 33 ms finds no holder and sets nothing, and its turn names the deadline at 34 ms as the next time, since the next question is due at 57 ms. At 34 ms endpoint 1 is opened and endpoint 0's record stays up. A purge of another key at 40 ms is refused by both endpoints, ends `OwnerUnavailable` in its first turn and opens endpoint 0 in that turn by its refusal for no session. Endpoint 0's owner serves again no later than one opening time behind that purge and acknowledges the next one. A recovery that the deadline at 34 ms begins takes endpoint 0's record down to 59 ms. A turn that leaves a question's deadline out of the time it returns names a later one.
 #[test]
-fn a_recovery_that_a_standbys_deadline_begins_opens_the_holder_that_lost_its_session_within_one_opening_time()
+fn a_standbys_opening_at_a_questions_deadline_leaves_the_holder_that_lost_its_session_its_opening_at_once()
  {
     owners(0x6E23, &one_slot(&[0, 1]), 2, 2, |mut scene| {
         the_slot_moves(&mut scene);
@@ -2769,15 +2788,18 @@ fn a_recovery_that_a_standbys_deadline_begins_opens_the_holder_that_lost_its_ses
         );
         through(&mut scene, 20_000);
         spend_the_session_of_endpoint_0(&mut scene);
-        let opened = Standing::Opening {
-            began_us: began_us + 34_000,
-        };
-        let down = Standing::Down {
-            next_open_us: began_us + 59_000,
+        through(&mut scene, 33_000 - ROUND_US);
+        assert_eq!(
+            scene.round(),
+            Some(began_us + 34_000),
+            "the time that the turn ahead of the standby's deadline returned"
+        );
+        let opening = |behind_us| Standing::Opening {
+            began_us: began_us + behind_us,
         };
         assert_eq!(
             through(&mut scene, 34_000),
-            [down, opened],
+            [up(None), opening(34_000)],
             "the records in the turn of the standby's deadline"
         );
         through(&mut scene, 40_000 - ROUND_US);
@@ -2789,14 +2811,13 @@ fn a_recovery_that_a_standbys_deadline_begins_opens_the_holder_that_lost_its_ses
             "the purge that both endpoints refused"
         );
         assert_eq!(
-            through(&mut scene, 59_000)[0],
-            Standing::Opening {
-                began_us: began_us + 59_000
-            },
-            "the holder's opening, no later than one opening time behind the refused purge"
+            scene.driver.record_of(0).standing,
+            opening(40_000),
+            "the holder's opening in the turn of the refused purge"
         );
         scene.cells[0].coverage = coverage;
-        scene.until(50, "the holder's next READY", |scene| scene.serves(0));
+        let window = OPEN_US / ROUND_US;
+        scene.until(window, "the holder's next READY", |scene| scene.serves(0));
         let next = scene.submit(key(104), purge_of(1), &[], 400_000);
         let next = scene.end(next, 400);
         assert_eq!(
@@ -2804,6 +2825,111 @@ fn a_recovery_that_a_standbys_deadline_begins_opens_the_holder_that_lost_its_ses
             (Outcome::Acknowledged, Some(0))
         );
     });
+}
+
+/// A question puts off no opening of a second standby. Slot 0 lists endpoint `a`, then `c`, then `b`; the driver polls and ticks them by their numbers. The silence floor is 150 ms here. The owner at `b` serves first, the one at `c` takes the slot under the second tenure and then takes no turn more. A get is admitted at `c`, draws no datagram and ends at its deadline of 20 ms, so `c` holds a deadline 150 ms behind that admission, which every time here counts from. The owner at `a` takes the slot under the third tenure and writes no coverage page, and an owner of a fourth tenure stands at `c` from then on. A purge is admitted at `a` at `purged_us`, asks 9 ms later and expires in the next round. Half a millisecond behind the question another client that shares the route table binds the fourth tenure, so no endpoint holds the route, with nothing waiting.
+///
+/// Worked by hand: a purge at 107 ms asks at 116 ms and brings `b` and `c` a deadline at 141 ms, where both are opened if `b` ticks first. Where `c` ticks first, its opening is a leaving, since a request's silence had set its deadline, and the recovery that begins there takes `b` down for one opening time, as it does behind a get's silence with no purge. A purge at 140 ms asks at 149 ms, so `c` keeps its own 150 ms and `b` has 174 ms, and the recovery that begins at 150 ms takes `b` down to 175 ms. In each row `c` is opened no later than at its own 150 ms, its owner serves, and a purge at 155 ms with a deadline of 5 ms is acknowledged there. Where the opening of `b` at 141 ms begins a recovery, it takes `c` down to 166 ms, which is behind that purge.
+fn a_second_standby_behind_a_purges_question(
+    [a, b, c]: [usize; 3],
+    purged_us: u64,
+    opens_us: u64,
+    first: Standing,
+) {
+    let listed: &[u32] = if b < c { &[2, 1, 0] } else { &[2, 0, 1] };
+    let policy = SessionPolicy {
+        silence_floor_us: 150_000,
+        ..POLICY
+    };
+    let slot = Slot {
+        shard: shard(SHARDS[0]),
+        endpoints: listed,
+    };
+    owners_with(
+        policy,
+        &[],
+        ENTRIES,
+        0x6E24,
+        &[slot],
+        (3, 4),
+        |mut scene| {
+            scene.launch(b, (SHARDS[0], 1, 0));
+            scene.until(400, "the first owner serves", |scene| scene.serves(b));
+            scene.launch(c, (SHARDS[0], 2, 0));
+            scene.until(2_000, "the second owner serves", |scene| scene.serves(c));
+            scene.cells[c].silent = true;
+            let began_us = scene.now();
+            let get = scene.submit(key(100), Request::Get, &[], 20_000);
+            assert_eq!(scene.end(get, 400).outcome, Outcome::Expired);
+            scene.launch(a, (SHARDS[0], 3, 0));
+            scene.until(800, "the third owner serves", |scene| scene.serves(a));
+            scene.cells[a].coverage = None;
+            scene.cells[c].silent = false;
+            scene.kill(c);
+            scene.launch(c, (SHARDS[0], 4, 0));
+            let through = |scene: &mut Owners<'_>, until_us: u64| {
+                while scene.now() <= began_us + until_us {
+                    scene.round();
+                }
+                [a, b, c].map(|at| scene.driver.record_of(at).standing)
+            };
+            let up = |silence_us: Option<u64>| Standing::Up {
+                silence_us: silence_us.map(|at_us| began_us + at_us),
+            };
+            assert_eq!(
+                (through(&mut scene, purged_us - ROUND_US), bound(&scene)),
+                ([up(None), up(None), up(Some(150_000))], Some(3)),
+                "premise: two standbys read up, one with a get's silence deadline"
+            );
+            let wait_us = 9_000 + ROUND_US;
+            let purge = scene.submit(key(102), purge_of(1), &[], wait_us);
+            let asked_us = purged_us + 9_000;
+            assert_eq!(
+                through(&mut scene, asked_us),
+                [up(None), up(Some(asked_us + OPEN_US)), up(Some(opens_us))],
+                "the records in the turn of the question"
+            );
+            assert_eq!(scene.end(purge, 1).outcome, Outcome::Expired);
+            through(&mut scene, asked_us + 500);
+            let above = named(c, (SHARDS[0], 4, 0));
+            scene.routes.ready(shard(SHARDS[0]), above, None);
+            assert_eq!(bound(&scene), Some(4), "premise: the route has left all");
+            let [_, at_b, at_c] = through(&mut scene, opens_us);
+            let since = |standing| match standing {
+                Standing::Opening { began_us: at_us } => Standing::Opening {
+                    began_us: at_us - began_us,
+                },
+                Standing::Down { next_open_us } => Standing::Down {
+                    next_open_us: next_open_us - began_us,
+                },
+                up => up,
+            };
+            let opened = Standing::Opening { began_us: opens_us };
+            assert_eq!(
+                [since(at_b), since(at_c)],
+                [first, opened],
+                "the standbys' records in the turn of the second one's deadline"
+            );
+            through(&mut scene, 155_000 - ROUND_US);
+            let short = scene.submit(key(104), purge_of(1), &[], 5_000);
+            let short = scene.end(short, 51);
+            assert_eq!(
+                (short.outcome, short.endpoint),
+                (Outcome::Acknowledged, Some(c as u32)),
+                "a short purge behind the second standby's opening"
+            );
+        },
+    );
+}
+
+#[test]
+fn a_purges_question_puts_off_no_opening_of_a_second_standby_in_either_order_of_their_ticks() {
+    let opened = Standing::Opening { began_us: 141_000 };
+    let down = |next_open_us| Standing::Down { next_open_us };
+    a_second_standby_behind_a_purges_question([2, 0, 1], 107_000, 141_000, opened);
+    a_second_standby_behind_a_purges_question([2, 1, 0], 107_000, 141_000, down(166_000));
+    a_second_standby_behind_a_purges_question([2, 0, 1], 140_000, 150_000, down(175_000));
+    a_second_standby_behind_a_purges_question([2, 1, 0], 140_000, 150_000, down(175_000));
 }
 
 /// With nothing waiting and no standby recovery at work, a slot's move opens no session and asks nothing. Behind [`the_slot_moves`] endpoint 0's owner acknowledges one purge, and endpoint 1's owner still stands. Over twice the policy's backoff ceiling, 200 ms, no HELLO leaves toward either endpoint and no question leaves. A driver that shows an endpoint the refusal at the poll that withholds its session opens one with endpoint 1 one opening time behind the move.
