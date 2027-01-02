@@ -202,7 +202,7 @@ pub(super) fn serving_outage_on(root: u64) {
 const LOST: usize = 5;
 
 /// The run of [`lost_behind`]: its report, the two objects whose INVALIDATEs the lost tenure held, the object of each
-/// GET that a later tenure of the shard answered with the exact bytes of one of the object's labels, the object of each
+/// GET to which a later tenure of the shard gave the exact bytes of one of the object's labels, the object of each
 /// GET that it answered with a miss, what each GET of it gave, each object that such a tenure's index restored with the
 /// label of its entry, and the history oracle's verdict on the shard over the objects that the checkpoint its record named
 /// at the loss lists, both held ones among them. The shard's other objects are the two FILLs of the lost tenure.
@@ -211,8 +211,8 @@ struct Lost {
     held: Vec<u8>,
     hits: Vec<u8>,
     missed: Vec<u8>,
-    /// The object of each GET with the label whose exact bytes answered it, and with none for any other answer.
-    gave: BTreeSet<(u8, Option<u64>)>,
+    /// The object of each GET, the label whose exact bytes the GET gave, if any, and whether it was answered with a miss.
+    gave: BTreeSet<(u8, Option<u64>, bool)>,
     restored: Vec<(u8, crate::oracle::Label)>,
     listed: Result<(), crate::oracle::Verdict>,
 }
@@ -310,13 +310,19 @@ fn lost_behind(
         for event in &world.events[from..] {
             match event {
                 Event::Read { n, answer, .. } => {
+                    // A GET that was cut behind the whole bytes gave them: `Event::record` records a complete delivery.
                     let exact = match answer {
-                        Answer::Hit(label, bytes) if *bytes == content(*n, *label) => Some(label.0),
+                        Answer::Hit(label, bytes) | Answer::Cut(label, bytes)
+                            if *bytes == content(*n, *label) =>
+                        {
+                            Some(label.0)
+                        }
                         _ => None,
                     };
+                    let miss = matches!(answer, Answer::Missing);
                     hits.extend(exact.map(|_| *n));
-                    missed.extend(matches!(answer, Answer::Missing).then_some(*n));
-                    gave.insert((*n, exact));
+                    missed.extend(miss.then_some(*n));
+                    gave.insert((*n, exact, miss));
                 }
                 Event::Restore { n, label, .. } => restored.push((*n, *label)),
                 _ => {}
@@ -452,7 +458,7 @@ fn lost_behind_a_refill(plant: Option<DeltaReplayPlant>) -> (Lost, u8) {
 /// the checkpoint lists and not the object's last one, so the object stays in the retained set. The successor restores
 /// the later entry alone and serves its exact bytes, and the sweep counts six objects. It counts neither FILL of the lost
 /// tenure, so the case asks what each GET gave: the exact bytes of one label for every object but the two removed ones,
-/// which gave none.
+/// which missed.
 #[test]
 fn a_successor_that_serves_a_held_object_filled_again_behind_its_removal_record_passes() {
     let (lost, n) = lost_behind_a_refill(None);
@@ -464,9 +470,9 @@ fn a_successor_that_serves_a_held_object_filled_again_behind_its_removal_record_
     let refill = (n, readmitted::relabelled(n, 1));
     assert!(of_n.eq([&refill]), "{:?}", lost.restored);
     let gave = (1..=FILLS[1]).map(|m| match m {
-        _ if m == n => (m, Some(refill.1.0)),
-        _ if m == BOOT_INVALIDATE || m == lost.held[1] => (m, None),
-        _ => (m, Some(first(m).0)),
+        _ if m == n => (m, Some(refill.1.0), false),
+        _ if m == BOOT_INVALIDATE || m == lost.held[1] => (m, None, true),
+        _ => (m, Some(first(m).0), false),
     });
     assert!(gave.eq(lost.gave.iter().copied()), "{:?}", lost.gave);
 }

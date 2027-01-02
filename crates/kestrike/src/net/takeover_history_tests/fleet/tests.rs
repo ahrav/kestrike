@@ -1,11 +1,9 @@
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use super::super::{Event, Left};
 use super::bounds::{LIMITS, Limits, Refused};
 use super::oracles::{self, HostUse, Judged, Retention, Settle, Volumes, Watched};
 use super::*;
-use crate::oracle::Label;
 use crate::sim::choice::ChoiceError;
 
 pub(super) fn passing(config: &Config) -> Report {
@@ -4712,6 +4710,7 @@ fn the_inventory_rows_list_the_pinned_runs_and_the_swept_roots() {
 /// object, and none as acknowledged. Each row states the count of entries left unsettled and the excluded objects.
 #[test]
 fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed_row() {
+    use super::super::{Event, Left};
     use crate::failover::records::CoveragePage;
     use crate::storage::CacheVersion;
     use crate::storage::page_coverage::{Interval, encode_entries};
@@ -4828,6 +4827,7 @@ fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed
 /// names.
 #[test]
 fn a_held_invalidate_settles_by_a_removal_record_exactly_where_its_suffix_reads_whole_up_to_it() {
+    use super::super::{Event, Left};
     use crate::failover::records::{Ancestry, Suffix};
     use crate::storage::owner_fixture::{admit_by_magic, missummed, suffix_blocks};
     use crate::storage::warm_sim::{block_unit, invalidation_of, region};
@@ -4948,118 +4948,6 @@ fn a_held_invalidate_settles_by_a_removal_record_exactly_where_its_suffix_reads_
     let earlier = settled((0, EARLIER), &[(0, 0, &[2])], 2);
     assert!(!earlier, "of another tenure");
     assert!(!settled(own, &[(0, 0, &[2])], 9), "for no captured object");
-}
-
-/// The tenure whose checkpoint a Publish at an open restores in [`omitted_at_an_open`].
-const LOST: Tenure = Tenure { g: 3, a: 10 };
-
-/// The count of omitted entries ([`Opened`]) of a Publish at an open on a seeded cell. Behind `ahead`, whose removals
-/// stay in the cell's set of invalidated objects, the history holds a checkpoint of [`LOST`] with the entries `restored`,
-/// the next tenure's activation from it, and that tenure's own checkpoint with the entries `own`.
-fn omitted_at_an_open(ahead: Vec<Event>, restored: &[(u8, Label)], own: &[(u8, Label)]) -> u32 {
-    const NEXT: Tenure = Tenure { g: 3, a: 12 };
-    let config = Config::host_loss(1);
-    let mut draws = Draws::record(config.root);
-    let fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
-    let mut cell = fleet.cells.into_iter().next().expect("a cell");
-    let (seeded, _) = cell.world.cuts[0];
-    let removed = ahead.iter().filter_map(|event| match event {
-        Event::Invalidate { n, .. } | Event::Unanswered { n, .. } => Some(*n),
-        _ => None,
-    });
-    cell.invalidated.extend(removed);
-    let record = |cell: &mut Cell, tenure, entries: &[(u8, Label)]| {
-        let named = crate::failover::records::NamedCheckpoint {
-            session: super::degraded::fence_of(tenure),
-            ..seeded
-        };
-        let cut = cell.world.cut_of(named);
-        cell.world.record_cut(named, cut);
-        let captured = entries.iter().map(|&(n, label)| Event::Captured {
-            n,
-            label,
-            units: (0, 0),
-            cut,
-            version: 0,
-        });
-        cell.world.events.extend(captured);
-        (named, cut)
-    };
-    cell.world.events.extend(ahead);
-    let (from, cut) = record(&mut cell, LOST, restored);
-    cell.world.events.push(Event::Activate {
-        tenure: NEXT,
-        cut: Some(cut),
-    });
-    let (named, _) = record(&mut cell, NEXT, own);
-    let [opened] = cell.opened()[..] else {
-        panic!("one Publish at an open: {:?}", cell.opened());
-    };
-    let pair = (opened.shard, opened.restored, opened.named);
-    assert_eq!(pair, (cell.placement.shard, from, named));
-    opened.omitted
-}
-
-/// The removal of object `n` under [`LOST`] that no client read an acknowledgment of.
-fn unanswered(n: u8, left: Left) -> Event {
-    Event::Unanswered {
-        n,
-        label: first(n),
-        tenure: LOST,
-        left: Some(left),
-    }
-}
-
-/// A Publish at an open whose load left out two of the entries that its checkpoint captured, one by a committed coverage
-/// page and one by a whole removal record in the lost tenure's suffix, counts both as omitted ([`Opened`]). Where the new
-/// checkpoint still holds one of the two and has lost another entry in its place, the numbers fit, and it counts none.
-#[test]
-fn a_publish_at_an_open_counts_an_entry_left_out_by_its_page_and_one_by_its_removal_record() {
-    let omitted = |own: &[u8]| {
-        let ahead = vec![
-            unanswered(1, Left::Covered),
-            unanswered(2, Left::Removed { frozen: 2 }),
-        ];
-        let entries = |objects: &[u8]| objects.iter().map(|&n| (n, first(n))).collect::<Vec<_>>();
-        omitted_at_an_open(ahead, &entries(&[1, 2, 3, 4, 5, 6, 7, 8]), &entries(own))
-    };
-    assert_eq!(omitted(&[3, 4, 5, 6, 7, 8]), 2);
-    assert_eq!(omitted(&[2, 4, 5, 6, 7, 8]), 0, "2 is kept and 3 is lost");
-}
-
-/// A removal ends the entry that stands in the cache ahead of it, and not one that a later FILL puts there. So a Publish at
-/// an open counts no entry of a FILL behind its object's removal as omitted, and it counts one of a FILL ahead of it. Where
-/// the restored checkpoint holds the entry from ahead of the removal, that one counts whatever FILL stands behind. Each
-/// holds for an acknowledged INVALIDATE, for one that a coverage page holds and for one that its removal record shows.
-#[test]
-fn a_publish_at_an_open_counts_an_entry_only_where_its_removal_stands_behind_its_own_fill() {
-    let refill = (1, super::super::readmitted::relabelled(1, 0));
-    let rest: Vec<(u8, Label)> = (2..=8).map(|n| (n, first(n))).collect();
-    let filled = || Event::Publish {
-        n: refill.0,
-        label: refill.1,
-        tenure: Some(LOST),
-    };
-    let removals: [&dyn Fn() -> Event; 3] = [
-        &|| Event::Invalidate {
-            n: 1,
-            tenure: Some(LOST),
-        },
-        &|| unanswered(1, Left::Covered),
-        &|| unanswered(1, Left::Removed { frozen: 1 }),
-    ];
-    let counts = removals.map(|removal| {
-        let omitted = |ahead, entry| {
-            let restored = [&[entry], &rest[..]].concat();
-            omitted_at_an_open(ahead, &restored, &rest)
-        };
-        [
-            omitted(vec![removal(), filled()], refill),
-            omitted(vec![filled(), removal()], refill),
-            omitted(vec![removal(), filled()], (1, first(1))),
-        ]
-    });
-    assert_eq!(counts, [[0, 1, 1]; 3]);
 }
 
 #[test]

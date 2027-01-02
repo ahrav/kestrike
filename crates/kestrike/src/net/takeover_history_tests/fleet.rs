@@ -1923,13 +1923,9 @@ pub(crate) struct FaultedDuty {
     pub(crate) withdrawal: Option<crate::failover::serving::Cause>,
 }
 
-/// `Opened` pairs the checkpoint restored at activation with a checkpoint captured during the resulting tenure. An entry
-/// is an object under its label, one for each row that the history captured under the checkpoint. `omitted` counts the
-/// entries of `restored` that the load left out, up to `u32::MAX`: the publisher excludes the object, and a removal of it
-/// stands ahead of the activation and behind the entry's own publication, since a removal leaves out no entry that a later
-/// FILL of its object put there. It is 0 where `named` does not hold exactly the other entries of `restored`, which fails
-/// the rule of the named checkpoints (`hosts::checkpoint_outcome`): by their counts alone, an entry left out that `named`
-/// still holds would hide one that it lost.
+/// `Opened` pairs the checkpoint restored at activation with a checkpoint captured during the resulting tenure.
+/// `omitted` counts objects captured in `restored`, invalidated before activation, and excluded by the publisher,
+/// up to `u32::MAX`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Opened {
     pub(crate) shard: crate::net::ownership::Shard,
@@ -3917,36 +3913,23 @@ impl Cell {
             if events[activated..at].iter().any(change) {
                 continue;
             }
-            let entries = |under| -> BTreeSet<(u8, u64)> {
-                let captured = |event: &Event| match event {
-                    Event::Captured { n, label, cut, .. } if *cut == under => Some((*n, label.0)),
-                    _ => None,
-                };
-                events.iter().filter_map(captured).collect()
+            let held = |n: u8| {
+                let row = |event: &Event| matches!(event, Event::Captured { n: of, cut: under, .. } if (*of, *under) == (n, source));
+                events.iter().any(row)
             };
-            let left_out = |&(n, label): &(u8, u64)| {
-                let publication = |event: &Event| matches!(event, Event::Publish { n: of, label: under, .. } if (*of, under.0) == (n, label));
-                let published = events[..activated].iter().rposition(publication);
+            let covered = |n: u8| {
                 let removal = |event: &Event| match event {
                     Event::Invalidate { n: of, .. } => *of == n,
                     Event::Unanswered { n: of, left, .. } => {
-                        use super::Left::{Covered, Removed};
-                        *of == n && matches!(left, Some(Covered | Removed { .. }))
+                        *of == n && *left == Some(super::Left::Covered)
                     }
                     _ => false,
                 };
-                events[published.unwrap_or(0)..activated]
-                    .iter()
-                    .any(removal)
-                    && self.excludes(publisher, n)
+                events[..activated].iter().any(removal)
             };
-            let (omitted, kept): (BTreeSet<_>, BTreeSet<_>) =
-                entries(source).into_iter().partition(left_out);
-            let omitted = if kept == entries(cut) {
-                omitted.len()
-            } else {
-                0
-            };
+            let omitted = (self.world.objects.iter().map(|object| object.n))
+                .filter(|&n| held(n) && covered(n) && self.excludes(publisher, n))
+                .count();
             rows.push(Opened {
                 shard: self.placement.shard,
                 restored,

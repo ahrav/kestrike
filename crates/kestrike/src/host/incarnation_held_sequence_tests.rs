@@ -52,7 +52,8 @@ struct Watcher {
     records: [ShardRecord; 1],
     now: u64,
     reports: Vec<Sealed>,
-    /// Each status that a run published and the watcher gave the owner's agent, by the time of the turn, taken or not.
+    /// Each status offered to the owner's agent, by the time of the turn, taken or not. Two offers to one slot of the
+    /// run's status cell ahead of one take are one here, the later.
     offered: Vec<(u64, Phase)>,
     /// Each receipt of a status that the owner's agent took into its row of the volume, by the time of its turn, read
     /// from the agent behind each turn: a status that the agent puts aside is none.

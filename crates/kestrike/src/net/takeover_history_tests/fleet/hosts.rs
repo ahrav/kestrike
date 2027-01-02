@@ -2689,7 +2689,6 @@ pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdic
             row.shard == *shard
                 && (versions.iter()).any(|version| version.checkpoint == Some(row.named))
         };
-        // A count of 0 says that the load omitted nothing or that the entries of the two checkpoints do not fit.
         let unowed = opened.filter(named).any(|row| {
             let entries = |named| captured_by(report, shard.get(), named);
             let kept = entries(row.restored).zip(entries(row.named));
