@@ -387,9 +387,9 @@ fn with_every_source_slot_held(body: impl FnOnce(&mut Scene<'_, '_>)) {
     });
 }
 
-/// THE WAIT'S MARK IS NO CAUSE'S MARK: a put that an engine refused for request pressure and that then finds no source slot counts once under each. Device references hold every source slot, and four gets in flight hold the engine's four request slots. A put of one fragment is offered and refused for a request slot: the driver counts it for request pressure. The owner then takes its turns, the gets end and leave their request slots, and the engine admits the put while the device references still hold every source slot: the supply at its admission finds none, and the driver counts the put's wait.
+/// THE WAIT'S MARK IS NOT THE MARK OF REQUEST PRESSURE: a put that an engine refused for request pressure and that then finds no source slot counts once under each. Device references hold every source slot. Three gets in flight hold three of the engine's four request slots, and the fourth is held by the put that the fixture published, whose upload stays live while the device holds its fragments. A put of one fragment is offered and refused for a request slot: the driver counts it for request pressure. The owner then takes its turns, the gets end and leave their request slots, and the engine admits the put while the device references still hold every source slot: the supply at its admission finds none, and the driver counts the put's wait.
 ///
-/// The case rejects a driver that keeps the wait's mark on the bit of a cause: its put holds the mark of request pressure at its first wait and counts no wait.
+/// The case rejects a driver that keeps the wait's mark on the bit of request pressure: its put holds that mark at its first wait and counts no wait. A wait marked on the bit of another cause passes this case: the put meets no other cause here.
 #[test]
 fn a_put_refused_for_request_pressure_that_then_finds_no_source_slot_counts_once_under_each() {
     with_every_source_slot_held(|scene| {

@@ -860,15 +860,20 @@ fn a_get_behind_an_invalidate_refused_for_spent_request_numbers_is_offered_in_th
     });
 }
 
-/// EACH SUM STANDS AT ITS LARGEST VALUE ONCE IT HAS REACHED IT. Four gets in flight hold the engine's four request slots, and the count of the puts refused for request pressure is set one below the largest value a count holds. A put is refused a request slot: the count reaches its largest value. The next turn refuses that put again, under its mark, and adds nothing. The put is cancelled, and two further puts are each refused a request slot in turn: each is a put the driver has not counted, and the count stands where it is.
+/// EACH SUM STANDS AT ITS LARGEST VALUE ONCE IT HAS REACHED IT. Four gets in flight hold the engine's four request slots, and the count of the puts refused for request pressure is set one below the largest value a count holds. A put is refused a request slot: the count reaches its largest value, and the driver's word reads true. The next turn refuses that put again, under its mark: it adds nothing and the word reads false. The put is cancelled, and two further puts are each refused a request slot in turn. Each is a put the driver has not counted: the count stands where it is, and the word reads true behind the turn that refused it, which is what shows that an engine was offered that put and that the driver counted it there.
 ///
-/// The case rejects a count that a plain sum carries past its largest value: it reads zero behind the second put and one behind the third.
+/// The case rejects a count that a wrapping sum carries past its largest value, which reads zero behind the second put; the third put is then not reached. A sum that is checked ends the turn of the second put by its panic. The case also rejects a driver that counts nothing once the count stands at its largest value, and one that offers no further put there: the word reads false behind the second put.
 #[test]
 fn a_count_at_its_largest_value_stands_there_behind_further_puts_an_engine_refuses() {
     scene_sized(0x0E2, slot_zero, &[], SIZES, |mut scene| {
         let held = hold_room(&mut scene, 4);
         scene.driver.seed_put_pressure(u64::MAX - 1);
-        let counted = |scene: &Scene<'_, '_>| turned_down(scene).puts.request_pressure;
+        let _ = scene.driver.refusals_changed();
+        // The count of the puts refused for request pressure, and the driver's word, which the read takes.
+        let counted = |scene: &mut Scene<'_, '_>| {
+            let count = turned_down(scene).puts.request_pressure;
+            (count, scene.driver.refusals_changed())
+        };
         let refused = |scene: &mut Scene<'_, '_>, at: u8| {
             let (asked, body) = put_of(300, u64::from(at));
             let put = scene.submit(key(2 + at), asked, &body, WAIT_US);
@@ -882,25 +887,29 @@ fn a_count_at_its_largest_value_stands_there_behind_further_puts_an_engine_refus
         };
         let first = refused(&mut scene, 0);
         assert_eq!(
-            counted(&scene),
-            u64::MAX,
-            "the first put brings the count to its largest value"
+            counted(&mut scene),
+            (u64::MAX, true),
+            "the first put brings the count to its largest value, under a true word"
         );
         scene.round();
         assert_eq!(
-            (counted(&scene), scene.driver.admitted_us(first)),
-            (u64::MAX, None),
-            "the first put refused again, under its mark"
+            (counted(&mut scene), scene.driver.admitted_us(first)),
+            ((u64::MAX, false), None),
+            "the first put refused again, under its mark: nothing is counted and the word reads false"
         );
         let mut waiting = first;
         for at in 1..3 {
             assert!(scene.cancel(waiting));
             assert_eq!(scene.end(waiting, 1).outcome, Outcome::NotStarted);
+            assert!(
+                !scene.driver.refusals_changed(),
+                "the turn that ended the put before counted nothing"
+            );
             waiting = refused(&mut scene, at);
             assert_eq!(
-                counted(&scene),
-                u64::MAX,
-                "a further put, which the driver had not counted, leaves the count at its largest value"
+                counted(&mut scene),
+                (u64::MAX, true),
+                "a further put, which the driver had not counted, leaves the count at its largest value and sets the word"
             );
         }
         assert!(scene.cancel(waiting));
