@@ -5821,7 +5821,7 @@ the blocker and every attach stays.
 ## A host that suspects itself
 
 `self-suspect-host` (page, from the network guide): at least `self_suspect` peers held a suspicion at one tick with
-no veto, no fresh declared reading, no recovery from a declared hold on healthy heartbeats that progress, no gray suspicion whose last close was observed and did not read the peer silent and whose newest heartbeat reported it healthy and was admitted in the window which that close ended or in the open one, and no return from a silent suspicion (a healthy heartbeat with fewer than two empty windows behind it, or as many as the heartbeat's delivery bound spans; a returned suspect counts all the same while `self_suspect` or more silent suspects have been heard healthy since their suspicion began), so the host suspects itself until a successful tick neither counts as many nor renews the demand, at or after the deadline that the last tick that did either set, the arbiter's dwell behind it. Until then it publishes no
+no veto, no fresh declared reading, no recovery from a declared hold on healthy heartbeats that progress, no gray suspicion whose last close was observed and did not read the peer silent, nor UNKNOWN over a silence, and whose newest heartbeat reported it healthy and was admitted in the window which that close ended or in the open one, and no return from a silent suspicion (a healthy heartbeat with fewer than two empty windows behind it, or as many as the heartbeat's delivery bound spans; a returned suspect counts all the same while `self_suspect` or more silent suspects have been heard healthy since their suspicion began), so the host suspects itself until a successful tick neither counts as many nor renews the demand, at or after the deadline that the last tick that did either set, the arbiter's dwell behind it. Until then it publishes no
 nomination, refuses revalidation and reports its repair demand (SELF-SUSPICION in `failover/detect/host.rs`). A
 tick at or before that deadline renews the demand where the count is one short of `self_suspect`, at least one peer
 is out of it by that gray suspicion alone and at least two of the counted peers had an observed last close whose
@@ -5842,8 +5842,7 @@ names each shard whose service is gone.
 
 The peers are the distinct hosts, other than the observer, named as owner or standby in the shard records of
 its last accepted sync. A host lost earlier can count alongside one lost later: at the same tick both must
-hold a suspicion without an ALIVE veto, a fresh declared reading or recovery from a declared hold, and a silent
-suspect that returned counts only as the paragraph above states. Each tick
+count as the first paragraph of this section states. Each tick
 that counts at least `self_suspect` such peers, and each tick that renews the demand, starts the arbiter's dwell
 again.
 

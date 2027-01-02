@@ -11,18 +11,23 @@ standby that watched them suspect its own network, and a dead owner beside two s
 nominated while the stall lasted. The stalled owners do not need the count: the arbiter nominates a gray
 suspect on votes of two observer classes alone, and that rule stands.
 
-A peer whose last close read it silent follows the rule of a return from silence. Any other gray peer that
-no other rule leaves out still counts in three states: neither the last closed window nor the open one
-admitted a heartbeat from it, its newest heartbeat reports it unhealthy, or its last close was unobserved.
-In the third the observer may have heard the peer, and the count takes it in all the same, on the side that
-nominates nobody.
+A peer whose last close read it silent follows the rule of a return from silence; where a spent probe cycle
+read that close UNKNOWN, the peer counts. Any other gray peer that no other rule leaves out still counts in
+three states: neither the last closed window nor the open one admitted a heartbeat from it, its newest
+heartbeat reports it unhealthy, or its last close was unobserved. In the third the observer may have heard
+the peer, and the count takes it in all the same, on the side that nominates nobody.
 
 A demand that stands does not end on one such peer alone. A tick at or before the demand's deadline renews
 it, with the same dwell as at the threshold, where the count is one short of the threshold, at least one
 peer is out of it by this rule alone, and at least two of the counted suspects had an observed last close
 whose window admitted nothing from them. Reason: the tick that met the threshold and the two silences that
 go on are the evidence of a cut, and the progress of the peer that is heard is no part of it. A renewal
-begins no demand, and with one silent suspect the demand ends at its deadline.
+begins no demand. A demand ends on a successful tick at or behind its deadline where the count is below the
+threshold and no renewal holds. The renewal alone asks for the two empty closes: a count at the threshold
+starts the dwell again, whatever its closes read. At a threshold of three, with two hosts dead and one peer
+that is heard while its work stands still, a demand that stands is renewed for as long as the three stay
+so, and this observer nominates no shard of the two dead hosts. The count did the same while it held such a
+peer.
 
 Three limits stand beside the rule; each ran on the detector's own fixture, with a window of 10, a
 threshold of 3 and a dwell of 20. The count goes by the time at which the detector admits a heartbeat: one
