@@ -6278,7 +6278,8 @@ family=SuffixBound reads=1-2 writes=2-2
     }
 
     /// A command line that names none of the three words, the word `compatible` among such lines, or gives
-    /// `listed` or `compare` another count of files, ends 2 with
+    /// `listed` or `compare` another count of files, a third file behind the two of `compare` among them,
+    /// which a word that read its first two files and passed over the rest would answer with a verdict, ends 2 with
     /// the usage and no verdict, and so does a `built` with no `--record` or a second one, an option with no
     /// value, another option, two `--laid` paths of one last name or one of no last name. A file that cannot
     /// be read as text within the word's bound ends 2 as well, the record of `built` among them: an
@@ -6293,11 +6294,12 @@ family=SuffixBound reads=1-2 writes=2-2
         let files = Files::new("usage");
         files.write("whole", &print(BUILD_A, ROWS));
         let usage = refused(USAGE);
-        let lines: [&[&str]; 15] = [
+        let lines: [&[&str]; 16] = [
             &[],
             &["listed"],
             &["listed", "whole", "whole"],
             &["compare", "whole"],
+            &["compare", "whole", "whole", "whole"],
             &["compatible", "whole", "whole"],
             &["compatible", "a", "b"],
             &["equal", "whole", "whole"],
