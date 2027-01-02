@@ -519,8 +519,8 @@ const WRITERS: [Writer; 33] = [
     Writer {
         tool: "binder_fixtures",
         style: Style::Recipe,
-        count: 2,
-        recipes: &["campaign", "lock_gap_prefix"],
+        count: 3,
+        recipes: &["campaign", "lock_gap_prefix", "boot_change"],
         model: "binder",
         fixtures: "crates/kestrike/src/bind/replay_fixtures",
         directed: (

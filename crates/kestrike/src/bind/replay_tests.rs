@@ -10,20 +10,37 @@
 //! action's device, lets the step run or refuses it as the action's input
 //! says, and reads the result. `crash` sends `SIGKILL` to a child stopped
 //! after a step and confirms the signal; a later action of that binder
-//! starts a fresh process.
+//! starts a fresh process. A bind whose binder's record on disk is of an
+//! earlier boot runs [`Binder::bind_earlier`], which reads that record at a
+//! step of its own inside the model's first checks; every other bind runs
+//! [`Binder::bind`]. The clear of an earlier record judges its devices behind
+//! its consultation with no step between them, so behind that step the
+//! supervisor lets the child go on to the end of its call or to its next
+//! step.
+//!
+//! `reboot` and `depart` are the supervisor's own acts on the fixture tree.
+//! A reboot kills every child, names the next boot and lays a new function
+//! at each address on its kernel driver, with the ENI's network as a boot
+//! brings it up. A departure lays a new function at its one address. The
+//! device that a new function carries is the one that stood at the address,
+//! or the other of the address's two where the action exchanges it: the
+//! controller of another volume, or the interface of another ENI.
 //!
 //! Compared after every action, `init` included: both owners' lock holders
 //! and each device lock's holder, read from the lock lines of each child's
 //! `/proc/<pid>/fdinfo`; each open group guard, by the descriptor the child
 //! reports, checked in `/proc/<pid>/fd`; each owner's record, as its file's
 //! presence, the devices its raw lines name and the devices
-//! [`Mappings::read`] gives; every device's driver and override in the
-//! fixture's sysfs; the ENI's network state; until a call ends, the devices
-//! its bind wrote an override for and the devices its release wrote, from
-//! the child's journal of kernel writes, against the devices the release's
-//! record named, and the count, modulo four, of network commands its restore
-//! has run; and the outcome the action reported, empty for an action that
-//! reports none.
+//! [`Mappings::read`] gives, whether its boot is another than the tree's,
+//! and the device it names at each address; every device's driver and
+//! override in the fixture's sysfs; the device that stands at each address,
+//! by the controller's serial and the interface's MAC; the ENI's network
+//! state; until a call ends, whether its bind passed its first checks over
+//! the binder's record, the devices its bind wrote an override for and the
+//! devices its release wrote, from the child's journal of kernel writes,
+//! against the devices the release's record named, and the count, modulo
+//! four, of network commands its restore has run; and the outcome the action
+//! reported, empty for an action that reports none.
 //! The model's step counter and request sets are its own bookkeeping; the
 //! order of the children's steps stands for them.
 //!
@@ -48,13 +65,15 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::attachment_change_tests::{OTHER_ENI, OTHER_MAC, V2};
 use super::binder::{BindRequest, Binder, EniRequest, VFIO, mappings_path};
 use super::binder_tests::{ALLOWLISTED, PEERS};
 use super::cut_tests::handed;
 use super::fixture::{
-    BDF, ENI, ENI_BDF, ENI_NETDEV, FakeKernel, FakeMetadata, Fixture, Journal, Live, VOLUME,
-    host_at, owner_dir, status_quiet, temp_base, tools, with_non_utf8_base,
+    BDF, ENI, ENI_BDF, ENI_MAC, ENI_NETDEV, FakeKernel, FakeMetadata, Fixture, Journal, Live,
+    VOLUME, host_at, neighbor_entry, owner_dir, status_quiet, temp_base, tools, with_non_utf8_base,
 };
+use super::host_change::{self, Carried};
 use super::kind::DeviceRequest;
 use super::lock::LOCK_NAME;
 use super::mappings::Mappings;
@@ -69,6 +88,7 @@ const ROOT: &str = "KESTRIKE_BIND_REPLAY_ROOT";
 const OWNER: &str = "KESTRIKE_BIND_REPLAY_OWNER";
 const MODE: &str = "KESTRIKE_BIND_REPLAY_MODE";
 const REQUEST: &str = "KESTRIKE_BIND_REPLAY_REQUEST";
+const STANDING: &str = "KESTRIKE_BIND_REPLAY_STANDING";
 const SOCKET: &str = "KESTRIKE_BIND_REPLAY_SOCKET";
 const JOURNAL: &str = "KESTRIKE_BIND_REPLAY_JOURNAL";
 
@@ -79,6 +99,15 @@ const DEADLINE: Duration = Duration::from_secs(30);
 /// The model's devices: 0 is the controller and 1 the ENI.
 const DEVICES: [&str; 2] = [BDF, ENI_BDF];
 const KERNEL_DRIVERS: [&str; 2] = ["nvme", "ena"];
+/// The two devices that can stand at each address, in the model's numbering:
+/// the controller of either volume, and either ENI with its MAC.
+const VOLUMES: [&str; 2] = [VOLUME, V2];
+const ENIS: [(&str, &str); 2] = [(ENI, ENI_MAC), (OTHER_ENI, OTHER_MAC)];
+/// The ENI's next hops and the MACs they resolve to.
+const HOPS: [(&str, &str); 2] = [
+    ("10.0.1.9", "0a:00:00:00:01:09"),
+    ("10.0.1.1", "0a:00:00:00:01:01"),
+];
 
 /// The commands a restore of the ENI's network state runs, in order.
 const NETWORK_COMMANDS: [&str; 4] = [
@@ -93,12 +122,22 @@ const ROUTES: &str = "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 10
 const MODEL: &[u8] = include_bytes!("../../../../quint/binder.qnt");
 const CAMPAIGN: &str = include_str!("replay_fixtures/campaign.itf.json");
 const LOCK_GAP_PREFIX: &str = include_str!("replay_fixtures/lock_gap_prefix.itf.json");
-const FIXTURES: [(&str, &str); 2] = [("campaign", CAMPAIGN), ("lock_gap_prefix", LOCK_GAP_PREFIX)];
+const BOOT_CHANGE: &str = include_str!("replay_fixtures/boot_change.itf.json");
+/// Each committed trace by its name, with the count of its actions.
+const FIXTURES: [(&str, &str, usize); 3] = [
+    ("campaign", CAMPAIGN, 225),
+    ("lock_gap_prefix", LOCK_GAP_PREFIX, 7),
+    ("boot_change", BOOT_CHANGE, 62),
+];
 
 /// The campaign's kills, each confirmed as a `SIGKILL` death.
 const CAMPAIGN_DEATHS: usize = 6;
-/// Every action of the model; the campaign runs each.
-const ACTIONS: [&str; 31] = [
+/// The actions and the outcomes of a boot's change, the last of each table:
+/// the campaign takes none of them, and the trace of a boot's change each.
+const BOOT: usize = 3;
+/// Every action of the model, in the model's order; the traces together
+/// run each.
+const ACTIONS: [&str; 34] = [
     "bindOwner",
     "bindPreflight",
     "bindDeviceLock",
@@ -130,9 +169,13 @@ const ACTIONS: [&str; 31] = [
     "rollbackOriginalOverride",
     "rollbackNetworkBatch",
     "rollbackReturn",
+    "republish",
+    "reboot",
+    "depart",
 ];
-/// Every outcome of the model but `guard-refused`; the campaign reaches each.
-const CAMPAIGN_OUTCOMES: [&str; 13] = [
+/// Every outcome of the model but `guard-refused`; the traces together reach
+/// each.
+const OUTCOMES: [&str; 16] = [
     "preflight-refused",
     "contention-refused",
     "other-owner-refused",
@@ -146,11 +189,32 @@ const CAMPAIGN_OUTCOMES: [&str; 13] = [
     "fresh-release-restores",
     "rolled-back",
     "live-owner-refused",
+    "clear-refused",
+    "earlier-cleared",
+    "left-passed",
 ];
 
+/// The instance metadata of a host whose dataplane ENI is `id` with the
+/// MAC `mac`.
+fn metadata_of((id, mac): (&str, &str)) -> FakeMetadata {
+    let metadata = FakeMetadata::new();
+    let mut paths = metadata.0.lock().unwrap();
+    let renamed = paths.drain().map(|(path, value)| {
+        let value = match path.ends_with("/interface-id") && value == ENI {
+            true => id.to_owned(),
+            false => value.replace(ENI_MAC, mac),
+        };
+        (path.replace(ENI_MAC, mac), value)
+    });
+    *paths = renamed.collect();
+    drop(paths);
+    metadata
+}
+
 /// Runs the bind or release its environment names against the supervisor's
-/// fixture tree, stopping at every step, and reports the call's result.
-/// Outside a child it does nothing.
+/// fixture tree, stopping at every step, and reports the call's result. A
+/// bind requests the device that stands at each address it names. Outside
+/// a child it does nothing.
 #[test]
 fn the_supervised_binder_child_runs_its_call() {
     if !exact_child::is_child(CHILD) {
@@ -160,13 +224,20 @@ fn the_supervised_binder_child_runs_its_call() {
     let env = |key: &str| std::env::var(key).unwrap_or_else(|_| panic!("{key} is set"));
     let root = handed(ROOT);
     let owner: usize = env(OWNER).parse().unwrap();
-    let mode = env(MODE);
-    let requested: Vec<usize> = env(REQUEST)
-        .split(',')
-        .filter(|device| !device.is_empty())
-        .map(|device| device.parse().unwrap())
-        .collect();
-    replay_control::connect(root.clone(), &handed(SOCKET), &mode);
+    let call = env(MODE);
+    // A bind over the binder's earlier record makes the driver writes of a
+    // bind.
+    let mode = match call.as_str() {
+        "bindEarlier" => "bind",
+        call => call,
+    };
+    let numbers = |key: &str| -> Vec<usize> {
+        let listed = env(key);
+        let listed = listed.split(',').filter(|number| !number.is_empty());
+        listed.map(|number| number.parse().unwrap()).collect()
+    };
+    let (requested, standing) = (numbers(REQUEST), numbers(STANDING));
+    replay_control::connect(root.clone(), &handed(SOCKET), mode);
     let host = host_at(&root);
     let kernel = FakeKernel::new(&host);
     let state_dir = root.join(format!("owner-{owner}"));
@@ -178,10 +249,7 @@ fn the_supervised_binder_child_runs_its_call() {
             .unwrap(),
         record: mappings_path(&state_dir),
     }));
-    for (hop, mac) in [
-        ("10.0.1.9", "0a:00:00:00:01:09"),
-        ("10.0.1.1", "0a:00:00:00:01:01"),
-    ] {
+    for (hop, mac) in HOPS {
         kernel
             .answers
             .borrow_mut()
@@ -193,32 +261,35 @@ fn the_supervised_binder_child_runs_its_call() {
         state_dir,
     };
     let others = [root.join(format!("owner-{}", 1 - owner))];
-    let result = match mode.as_str() {
-        "bind" => {
+    let result = match call.as_str() {
+        "bind" | "bindEarlier" => {
             let manifest = Fixture::manifest_of(&binder.host);
-            let metadata = FakeMetadata::new();
-            binder
-                .bind(&BindRequest {
-                    device: requested.contains(&0).then_some(DeviceRequest::ebs(VOLUME)),
-                    eni: requested.contains(&1).then_some(EniRequest {
-                        id: ENI,
-                        peers: &PEERS,
-                        metadata: &metadata,
-                    }),
-                    posture: ALLOWLISTED,
-                    wc: &manifest,
-                    others: &others,
-                })
-                .map(drop)
+            let (volume, eni) = (VOLUMES[standing[0]], ENIS[standing[1]]);
+            let metadata = metadata_of(eni);
+            let request = BindRequest {
+                device: requested.contains(&0).then_some(DeviceRequest::ebs(volume)),
+                eni: requested.contains(&1).then_some(EniRequest {
+                    id: eni.0,
+                    peers: &PEERS,
+                    metadata: &metadata,
+                }),
+                posture: ALLOWLISTED,
+                wc: &manifest,
+                others: &others,
+            };
+            match call.as_str() {
+                "bind" => binder.bind(&request).map(|_| None),
+                _ => binder.bind_earlier(&request).0.map(|_| None),
+            }
         }
-        "release" => binder.release(&others),
-        _ => panic!("unknown mode {mode}"),
+        "release" => binder.release_kept(&others).0.map(Some),
+        _ => panic!("unknown mode {call}"),
     };
     // A call that returns after its last step stops once more, so the
     // supervisor can kill it before it exits.
     let rolled_back = replay_control::mode() == "rollback";
     if result.is_ok() || rolled_back {
-        let phase = match (rolled_back, mode.as_str()) {
+        let phase = match (rolled_back, mode) {
             (true, _) => "rollbackReturn",
             (false, "bind") => "bindReturn",
             _ => "releaseReturn",
@@ -230,12 +301,13 @@ fn the_supervised_binder_child_runs_its_call() {
 }
 
 /// One supervised child: its connection, whether it waits for `advance`,
-/// the call it runs, its journal of kernel writes and the group guards its
-/// last report named.
+/// the report of a next step it already waits to run, the call it runs, its
+/// journal of kernel writes and the group guards its last report named.
 struct Process {
     child: ExactChild,
     stream: BufReader<UnixStream>,
     stopped: bool,
+    ahead: Option<Report>,
     mode: &'static str,
     journal: PathBuf,
     guards: BTreeMap<String, (i32, u64, u64)>,
@@ -282,7 +354,8 @@ struct Tally {
 }
 
 /// The supervisor of one trace: the fixture tree, each binder's live
-/// child, and what the children's steps and journals have shown.
+/// child, what the children's steps and journals have shown, and the count
+/// of its reboots and of the functions it laid.
 struct Replay {
     processes: [Option<Process>; 2],
     fixture: Fixture,
@@ -291,15 +364,19 @@ struct Replay {
     released_names: [BTreeSet<usize>; 2],
     release_writes: BTreeSet<(usize, usize)>,
     network_part: [usize; 2],
+    over: [bool; 2],
     outcome: String,
     spawned: usize,
+    boots: usize,
+    laid: u64,
     tally: Tally,
 }
 
-/// One action of a trace, as its state's `last` records it.
+/// One action of a trace, as its state's `last` records it. A reboot and a
+/// departure name no binder.
 struct Action {
     act: String,
-    binder: usize,
+    binder: Option<usize>,
     device: Option<usize>,
     requested: Vec<usize>,
     accept: bool,
@@ -311,7 +388,7 @@ impl Action {
         let requested = last["requested"].as_array().ok_or("last.requested")?;
         Ok(Self {
             act: last["act"].as_str().ok_or("last.act")?.to_owned(),
-            binder: usize::try_from(number("binder")?).map_err(|_| "last.binder")?,
+            binder: usize::try_from(number("binder")?).ok(),
             device: usize::try_from(number("device")?).ok(),
             requested: requested
                 .iter()
@@ -324,25 +401,38 @@ impl Action {
 
     /// The action as its recipe writes it.
     fn recipe(&self) -> String {
-        let Self {
-            act,
-            binder,
-            accept,
-            ..
-        } = self;
-        match (act.as_str(), self.device) {
-            ("bindOwner", _) => {
-                let requested: Vec<String> = self.requested.iter().map(usize::to_string).collect();
-                format!("bindOwner({binder}, Set({}))", requested.join(", "))
-            }
-            ("bindPreflight", _) => format!("bindPreflight({binder}, {accept})"),
-            ("secondCapture" | "setOverride" | "unbind" | "vfioBind" | "groupGuard", Some(d)) => {
+        let Self { act, accept, .. } = self;
+        let requested: Vec<String> = self.requested.iter().map(usize::to_string).collect();
+        let requested = format!("Set({})", requested.join(", "));
+        match (act.as_str(), self.binder, self.device) {
+            ("reboot", None, None) => format!("reboot({requested})"),
+            ("depart", None, Some(device)) => format!("depart({device})"),
+            // A binder's action that names no binder is no entry of a recipe.
+            (_, None, _) => format!("{act}()"),
+            ("bindOwner", Some(binder), _) => format!("bindOwner({binder}, {requested})"),
+            ("bindPreflight", Some(binder), _) => format!("bindPreflight({binder}, {accept})"),
+            (
+                "secondCapture" | "setOverride" | "unbind" | "vfioBind" | "groupGuard",
+                Some(binder),
+                Some(d),
+            ) => {
                 format!("{act}({binder}, {d}, {accept})")
             }
-            (_, Some(device)) => format!("{act}({binder}, {device})"),
-            (_, None) => format!("{act}({binder})"),
+            (_, Some(binder), Some(device)) => format!("{act}({binder}, {device})"),
+            (_, Some(binder), None) => format!("{act}({binder})"),
         }
     }
+}
+
+/// Writes the ENI's assigned address, its route and its two resolved next
+/// hops. With the MTU and the link flags that [`Fixture::netdev`] gives a new
+/// interface they are the network state a boot brings up.
+fn network_up(fixture: &Fixture) {
+    let net = fixture.host.sys.join("class/net").join(ENI_NETDEV);
+    fs::write(net.join("addresses"), ADDRESSES).unwrap();
+    fs::write(net.join("routes"), ROUTES).unwrap();
+    let hops = HOPS.map(|(hop, mac)| neighbor_entry(hop, Some(mac), "REACHABLE"));
+    fixture.file(&format!("neigh/{ENI_NETDEV}"), &hops.concat());
 }
 
 impl Replay {
@@ -356,9 +446,7 @@ impl Replay {
         for owner in 0..2 {
             owner_dir(fixture.root.join(format!("owner-{owner}"))).unwrap();
         }
-        let net = fixture.host.sys.join("class/net").join(ENI_NETDEV);
-        fs::write(net.join("addresses"), ADDRESSES).unwrap();
-        fs::write(net.join("routes"), ROUTES).unwrap();
+        network_up(&fixture);
         Self {
             processes: [None, None],
             fixture,
@@ -367,8 +455,11 @@ impl Replay {
             released_names: Default::default(),
             release_writes: BTreeSet::new(),
             network_part: [0, 0],
+            over: [false, false],
             outcome: String::new(),
             spawned: 0,
+            boots: 0,
+            laid: 0,
             tally: Tally::default(),
         }
     }
@@ -394,6 +485,7 @@ impl Replay {
         let listener = UnixListener::bind(replay_control::address(&tree, socket)).map_err(io)?;
         listener.set_nonblocking(true).map_err(io)?;
         let request: Vec<String> = self.requests[owner].iter().map(usize::to_string).collect();
+        let standing = format!("{},{}", self.standing(0)?, self.standing(1)?);
         let child = ExactChild::spawn(
             CHILD,
             &[
@@ -401,6 +493,7 @@ impl Replay {
                 (OWNER, OsStr::new(&owner.to_string())),
                 (MODE, OsStr::new(mode)),
                 (REQUEST, OsStr::new(&request.join(","))),
+                (STANDING, OsStr::new(&standing)),
                 (SOCKET, socket.as_os_str()),
                 (JOURNAL, journal.as_os_str()),
             ],
@@ -430,6 +523,7 @@ impl Replay {
             child,
             stream: BufReader::new(stream),
             stopped: false,
+            ahead: None,
             mode,
             journal,
             guards: BTreeMap::new(),
@@ -451,8 +545,13 @@ impl Replay {
         let process = self.processes[owner]
             .as_mut()
             .ok_or(format!("binder {owner} runs no call"))?;
-        process.advance()?;
-        let ready = process.report()?;
+        let ready = match process.ahead.take() {
+            Some(ready) => ready,
+            None => {
+                process.advance()?;
+                process.report()?
+            }
+        };
         if ready.kind != "ready" || ready.phase != phase {
             return Err(format!(
                 "binder {owner}'s next step is {ready:?}, not {phase}"
@@ -478,27 +577,50 @@ impl Replay {
         Ok((false, self.returned(owner)?))
     }
 
-    /// Lets `owner`'s stopped child return from its call, waits for the
-    /// child to end and returns the call's result.
-    fn returned(&mut self, owner: usize) -> Result<String, String> {
-        let mut process = self.processes[owner].take().unwrap();
+    /// Lets `owner`'s stopped child go on from its last step. Where the
+    /// child's call returns, waits for the child to end and returns the
+    /// call's result. Where the child reaches a next step, it waits to run
+    /// that step, which the next [`operate`](Self::operate) takes, and
+    /// `ahead` returns `None`.
+    fn ahead(&mut self, owner: usize) -> Result<Option<String>, String> {
+        let process = self.processes[owner]
+            .as_mut()
+            .ok_or(format!("binder {owner} runs no call"))?;
         process.advance()?;
-        let result = process.report()?;
-        if result.kind != "result" {
-            return Err(format!("binder {owner}'s call went on to {result:?}"));
+        let report = process.report()?;
+        if report.kind != "result" {
+            process.ahead = Some(report);
+            return Ok(None);
         }
+        let process = self.processes[owner].take().unwrap();
         let outcome = process.child.finish(Instant::now() + DEADLINE);
         if !exact_child::credited(CHILD, &outcome) {
             return Err(format!("binder {owner}'s child {outcome:?}"));
         }
-        Ok(result.result)
+        Ok(Some(report.result))
     }
 
-    /// Forgets what `owner`'s ended call showed: the devices its bind
-    /// moved, the names and writes of its release and its count, modulo
-    /// four, of network commands. The model keeps each for the length of
-    /// one call.
+    /// Lets `owner`'s stopped child return from its call, waits for the
+    /// child to end and returns the call's result.
+    fn returned(&mut self, owner: usize) -> Result<String, String> {
+        if let Some(result) = self.ahead(owner)? {
+            return Ok(result);
+        }
+        let went = self.processes[owner]
+            .take()
+            .and_then(|process| process.ahead);
+        Err(format!(
+            "binder {owner}'s call went on to {:?}",
+            went.unwrap()
+        ))
+    }
+
+    /// Forgets what `owner`'s ended call showed: whether its bind passed its
+    /// first checks over the binder's record, the devices its bind moved,
+    /// the names and writes of its release and its count, modulo four, of
+    /// network commands. The model keeps each for the length of one call.
     fn ended(&mut self, owner: usize) {
+        self.over[owner] = false;
         self.moved[owner].clear();
         self.released_names[owner].clear();
         self.release_writes.retain(|(binder, _)| *binder != owner);
@@ -532,14 +654,135 @@ impl Replay {
         Ok(())
     }
 
-    /// Runs one action of a trace against the children.
-    fn execute(&mut self, action: &Action) -> Result<(), String> {
-        let (a, device, accept) = (action.binder, action.device, action.accept);
-        if a > 1 || device.is_some_and(|device| device > 1) {
-            return Err("an action names binders 0 and 1 and devices 0 and 1".into());
+    /// Kills `owner`'s child, confirms the `SIGKILL` and forgets what its
+    /// call showed.
+    fn kill(&mut self, owner: usize) -> Result<(), String> {
+        let process = self.processes[owner].take().ok_or("a call to kill")?;
+        let killed = process.child.kill();
+        if !matches!(killed, Outcome::Crashed { signal, .. } if signal == libc::SIGKILL) {
+            return Err(format!("binder {owner}'s child {killed:?}"));
         }
-        let act = action.act.as_str();
+        self.ended(owner);
+        Ok(())
+    }
+
+    /// The class name of the controller at the controller's address.
+    fn controller(&self) -> Result<String, String> {
+        let io = |error: io::Error| error.to_string();
+        let mut names = Vec::new();
+        for entry in fs::read_dir(self.fixture.host.sys.join("class/nvme")).map_err(io)? {
+            let entry = entry.map_err(io)?;
+            let function = fs::read_link(entry.path().join("device"));
+            if function.is_ok_and(|function| function.ends_with(BDF)) {
+                names.push(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+        match &names[..] {
+            [name] => Ok(name.clone()),
+            _ => Err(format!("the controllers {names:?} are at {BDF}")),
+        }
+    }
+
+    /// The device that stands at the address of `device`, 0 or 1 of
+    /// [`VOLUMES`] by the serial its controller shows, or of [`ENIS`] by the
+    /// MAC its network device shows.
+    fn standing(&self, device: usize) -> Result<usize, String> {
+        let sys = &self.fixture.host.sys;
+        let (shown, known) = match device {
+            0 => {
+                let controller = sys.join("class/nvme").join(self.controller()?);
+                let serials = VOLUMES.map(|volume| volume.replacen('-', "", 1));
+                (controller.join("serial"), serials)
+            }
+            _ => {
+                let interface = sys.join("class/net").join(ENI_NETDEV);
+                (
+                    interface.join("address"),
+                    ENIS.map(|(_, mac)| mac.to_owned()),
+                )
+            }
+        };
+        let shown = fs::read_to_string(&shown).map_err(|error| format!("{shown:?}: {error}"))?;
+        let stands = known.iter().position(|known| known == shown.trim());
+        stands.ok_or(format!("{shown:?} stands at address {device}"))
+    }
+
+    /// Lays device `stands` of the address of `device` there as a new
+    /// function on its kernel driver, in the place of the function that stood
+    /// at the address: its override as the kernel gives it, its mark one no
+    /// function of the tree showed, and the ENI's network as a boot brings it
+    /// up.
+    fn lay(&mut self, device: usize, stands: usize) -> Result<(), String> {
+        let fixture = &self.fixture;
+        match device {
+            0 => {
+                let name = self.controller()?;
+                host_change::leave(fixture, BDF, Carried::Controller(&name));
+                let serial = VOLUMES[stands].replacen('-', "", 1);
+                fixture.controller(&name, BDF, &serial, 4096);
+            }
+            _ => {
+                host_change::leave(fixture, ENI_BDF, Carried::Interface(ENI_NETDEV));
+                fixture.netdev(ENI_NETDEV, ENI_BDF, ENIS[stands].1, 0x1003);
+                network_up(fixture);
+            }
+        }
+        self.laid += 1;
+        host_change::mark(fixture, DEVICES[device], u64::MAX - self.laid);
+        Ok(())
+    }
+
+    /// The host boots again: every child is gone, the tree names the next
+    /// boot, and a new function stands at each address, the other device of
+    /// the address at each of `exchanged`.
+    fn reboot(&mut self, exchanged: &[usize]) -> Result<(), String> {
+        for owner in 0..2 {
+            if self.processes[owner].is_some() {
+                self.kill(owner)?;
+            }
+        }
+        self.boots += 1;
+        let boot = format!("6f2a9a1c-0000-4000-8000-{:012}", 1 + self.boots);
+        host_change::boot(&self.fixture, &boot);
+        for device in 0..2 {
+            let stood = self.standing(device)?;
+            let exchanged = exchanged.contains(&device);
+            self.lay(device, if exchanged { 1 - stood } else { stood })?;
+        }
+        Ok(())
+    }
+
+    /// The function at the address of `device` leaves inside the boot, and
+    /// the other device of the address stands there.
+    fn depart(&mut self, device: usize) -> Result<(), String> {
+        let stood = self.standing(device)?;
+        self.lay(device, 1 - stood)
+    }
+
+    /// Runs one action of a trace: a reboot or a departure on the fixture
+    /// tree, and every other action against its binder's child.
+    fn execute(&mut self, action: &Action) -> Result<(), String> {
+        let device = action.device;
         self.outcome.clear();
+        match (action.act.as_str(), action.binder, device) {
+            ("reboot", None, None) => self.reboot(&action.requested)?,
+            ("depart", None, Some(device)) if device < 2 => self.depart(device)?,
+            (_, Some(binder), _) if binder < 2 && device.is_none_or(|device| device < 2) => {
+                self.step(action, binder)?;
+            }
+            _ => return Err("an action names binders 0 and 1 and devices 0 and 1".into()),
+        }
+        self.tally.actions.insert(action.act.clone());
+        if !self.outcome.is_empty() {
+            self.tally.outcomes.insert(self.outcome.clone());
+        }
+        Ok(())
+    }
+
+    /// Runs binder `a`'s action of a trace against its child.
+    fn step(&mut self, action: &Action, a: usize) -> Result<(), String> {
+        let (device, accept) = (action.device, action.accept);
+        let act = action.act.as_str();
         let refused = |result: &str, error: &str| {
             if result.starts_with(error) {
                 Ok(())
@@ -552,14 +795,12 @@ impl Replay {
                 if act == "bindOwner" {
                     self.requests[a].clone_from(&action.requested);
                 }
-                self.start(
-                    a,
-                    if act == "bindOwner" {
-                        "bind"
-                    } else {
-                        "release"
-                    },
-                )?;
+                let mode = match (act, self.earlier(a)?) {
+                    ("bindOwner", true) => "bindEarlier",
+                    ("bindOwner", false) => "bind",
+                    _ => "release",
+                };
+                self.start(a, mode)?;
                 if !self.operate(a, "owner", None, true)?.0 {
                     return Err(format!("binder {a} did not take its owner lock"));
                 }
@@ -576,17 +817,13 @@ impl Replay {
                 self.outcome = "live-owner-refused".into();
             }
             "crash" => {
-                let process = self.processes[a].take().ok_or("a call to kill")?;
-                if !process.stopped {
+                let process = self.processes[a].as_ref().ok_or("a call to kill")?;
+                if !process.stopped && process.ahead.is_none() {
                     return Err(format!("binder {a} is not stopped after a step"));
                 }
-                let killed = process.child.kill();
-                if !matches!(killed, Outcome::Crashed { signal, .. } if signal == libc::SIGKILL) {
-                    return Err(format!("binder {a}'s child {killed:?}"));
-                }
+                self.kill(a)?;
                 self.tally.deaths += 1;
-                self.ended(a);
-                let published = self.state_dir(a).join("mappings").exists();
+                let published = self.state_dir(a).join("mappings").exists() && !self.earlier(a)?;
                 self.outcome = if published {
                     "crash-after-publish"
                 } else {
@@ -600,13 +837,38 @@ impl Replay {
                 self.ended(a);
                 let (prefix, outcome) = match act {
                     "bindReturn" => ("Ok(", "bound"),
-                    "releaseReturn" => ("Ok(", "fresh-release-restores"),
+                    "releaseReturn" if result.starts_with("Ok(Some(Skipped") => {
+                        ("Ok(", "left-passed")
+                    }
+                    "releaseReturn" if result.starts_with("Ok(Some(Cleared") => {
+                        ("Ok(", "earlier-cleared")
+                    }
+                    "releaseReturn" => ("Ok(Some(Restored)", "fresh-release-restores"),
                     _ => ("Err(", "rolled-back"),
                 };
                 refused(&result, prefix)?;
                 self.outcome = outcome.into();
             }
             _ if ACTIONS.contains(&act) => {
+                let over = self.processes[a]
+                    .as_ref()
+                    .is_some_and(|process| process.mode == "bindEarlier");
+                if act == "bindPreflight" && over {
+                    // The model's first checks hold the read of the earlier
+                    // record, which the binder makes at a step of its own
+                    // and may end its call behind.
+                    let (read, result) = self.operate(a, "readRecord", None, true)?;
+                    let returned = match read {
+                        true => self.ahead(a)?,
+                        false => Some(result),
+                    };
+                    if let Some(result) = returned {
+                        refused(&result, "Err(")?;
+                        self.ended(a);
+                        self.outcome = "preflight-refused".into();
+                        return Ok(());
+                    }
+                }
                 let phase = match act {
                     "bindDeviceLock" | "releaseDeviceLock" => "deviceLock",
                     _ => act,
@@ -618,7 +880,21 @@ impl Replay {
                 }
                 match (act, ok) {
                     ("publish", true) => self.outcome = "published".into(),
+                    ("bindPreflight", true) => {
+                        self.over[a] = self.state_dir(a).join("mappings").exists();
+                    }
+                    // The clear of an earlier record restores no device.
+                    ("readRecord", true) if self.earlier(a)? => self.released_names[a].clear(),
                     ("readRecord", true) => self.released_names[a] = self.raw_names(a)?,
+                    ("releaseConsult", true) if self.earlier(a)? => {
+                        // The clear judges its devices behind its
+                        // consultation, at no step of its own.
+                        if let Some(result) = self.ahead(a)? {
+                            refused(&result, "Err(EarlierBoot(")?;
+                            self.ended(a);
+                            self.outcome = "clear-refused".into();
+                        }
+                    }
                     ("networkBatch" | "rollbackNetworkBatch", true) => {
                         self.network_part[a] = (self.network_part[a] + 1) % 4;
                     }
@@ -654,11 +930,50 @@ impl Replay {
             }
             _ => return Err(format!("unknown action {act}")),
         }
-        self.tally.actions.insert(action.act.clone());
-        if !self.outcome.is_empty() {
-            self.tally.outcomes.insert(self.outcome.clone());
-        }
         Ok(())
+    }
+
+    /// `owner`'s record as [`Mappings::read`] gives it, or `None` without a
+    /// file.
+    fn record(&self, owner: usize) -> Result<Option<Mappings>, String> {
+        let path = mappings_path(&self.state_dir(owner));
+        if !path.exists() {
+            return Ok(None);
+        }
+        let read = Mappings::read(&path).map(Some);
+        read.map_err(|error| format!("owner {owner}'s record: {error:?}"))
+    }
+
+    /// Whether `owner`'s record is of an earlier boot: it names another boot
+    /// than the tree's `boot_id`. False without a record.
+    fn earlier(&self, owner: usize) -> Result<bool, String> {
+        let Some(record) = self.record(owner)? else {
+            return Ok(false);
+        };
+        let boot = self.fixture.host.proc.join("sys/kernel/random/boot_id");
+        let boot = fs::read_to_string(&boot).map_err(|error| format!("{boot:?}: {error}"))?;
+        Ok(record.boot != boot.trim())
+    }
+
+    /// The device `owner`'s record names at each address, 0 or 1 of
+    /// [`VOLUMES`] by its serial and of [`ENIS`] by its ID, and 0 at an
+    /// address the record does not name.
+    fn recorded(&self, owner: usize) -> Result<[usize; 2], String> {
+        let mut recorded = [0, 0];
+        let Some(record) = self.record(owner)? else {
+            return Ok(recorded);
+        };
+        let unknown = |name: &str| format!("owner {owner}'s record names {name}");
+        if let Some(nvme) = &record.nvme {
+            let volumes = VOLUMES.map(|volume| volume.replacen('-', "", 1));
+            let named = volumes.iter().position(|serial| *serial == nvme.serial);
+            recorded[0] = named.ok_or_else(|| unknown(&nvme.serial))?;
+        }
+        if let Some(eni) = &record.eni {
+            let named = ENIS.iter().position(|(id, _)| *id == eni.eni.id);
+            recorded[1] = named.ok_or_else(|| unknown(&eni.eni.id))?;
+        }
+        Ok(recorded)
     }
 
     /// The devices the lines of `owner`'s record file name, read without
@@ -680,12 +995,9 @@ impl Replay {
     /// The devices `owner`'s record names as [`Mappings::read`] gives it;
     /// empty without a file.
     fn names(&self, owner: usize) -> Result<BTreeSet<usize>, String> {
-        let path = mappings_path(&self.state_dir(owner));
-        if !path.exists() {
+        let Some(mappings) = self.record(owner)? else {
             return Ok(BTreeSet::new());
-        }
-        let mappings =
-            Mappings::read(&path).map_err(|error| format!("owner {owner}'s record: {error:?}"))?;
+        };
         let bdfs = mappings
             .nvme
             .iter()
@@ -852,6 +1164,10 @@ impl Replay {
             "present": present,
             "records": sets(&[self.names(0)?, self.names(1)?]),
             "rawRecords": raw_records,
+            "earlier": [self.earlier(0)?, self.earlier(1)?],
+            "recorded": [self.recorded(0)?, self.recorded(1)?],
+            "serial": [self.standing(0)?, self.standing(1)?],
+            "over": self.over,
             "driver": driver,
             "overrides": overrides,
             "network": self.network()?,
@@ -942,23 +1258,76 @@ impl Replay {
     }
 }
 
-/// Replays each fixture of `traces`, requires the campaign's coverage and
-/// prints the count the `quint` lane's judge reads.
-fn replay_all(traces: [(&str, &str); 2]) {
-    let mut actions = 0;
-    for (name, trace) in traces {
-        let mut replay = Replay::new();
-        actions += replay
-            .run(trace)
-            .unwrap_or_else(|error| panic!("{name}: {error}"));
-        let tally = &replay.tally;
+/// Replays the fixture `name`, which must hold `count` actions, and returns
+/// what it ran.
+fn replayed(name: &str, trace: &str, count: usize) -> Result<Tally, String> {
+    let mut replay = Replay::new();
+    let ran = replay
+        .run(trace)
+        .map_err(|error| format!("{name}: {error}"))?;
+    if ran != count {
+        return Err(format!(
+            "{name}: the fixture holds {ran} actions, not {count}"
+        ));
+    }
+    Ok(std::mem::take(&mut replay.tally))
+}
+
+/// Replays each fixture of `traces`, requires the campaign's coverage, the
+/// coverage of the trace of a boot's change and that of the traces together,
+/// and prints the count the `quint` lane's judge reads.
+fn replay_all(traces: [(&str, &str, usize); 3]) {
+    let names = |names: &[&str]| -> BTreeSet<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    };
+    let (actions, outcomes) = (ACTIONS.len() - BOOT, OUTCOMES.len() - BOOT);
+    let mut all = Tally::default();
+    let mut ran = 0;
+    for (name, trace, count) in traces {
+        let tally = replayed(name, trace, count).unwrap_or_else(|error| panic!("{error}"));
+        ran += count;
         if name == "campaign" {
-            assert_eq!(tally.actions, ACTIONS.map(String::from).into());
-            assert_eq!(tally.outcomes, CAMPAIGN_OUTCOMES.map(String::from).into());
+            assert_eq!(tally.actions, names(&ACTIONS[..actions]));
+            assert_eq!(tally.outcomes, names(&OUTCOMES[..outcomes]));
             assert_eq!(tally.deaths, CAMPAIGN_DEATHS);
         }
+        if name == "boot_change" {
+            assert!(tally.actions.is_superset(&names(&ACTIONS[actions..])));
+            assert!(tally.outcomes.is_superset(&names(&OUTCOMES[outcomes..])));
+        }
+        all.actions.extend(tally.actions);
+        all.outcomes.extend(tally.outcomes);
     }
-    println!("core replay: traces=2 actions={actions} agreement=all");
+    assert_eq!(all.actions, names(&ACTIONS));
+    assert_eq!(all.outcomes, names(&OUTCOMES));
+    println!(
+        "core replay: traces={} actions={ran} agreement=all",
+        traces.len()
+    );
+}
+
+/// The tables name the model's actions, in its order, and its outcomes but
+/// a refused guard: each `action` the model declares but `init`, the shared
+/// `commit` and the scheduler's `step`, and each text the model writes but
+/// `init` and an action's name.
+#[test]
+fn the_tables_name_every_action_and_outcome_of_the_model() {
+    let model = std::str::from_utf8(MODEL).unwrap();
+    let declared: Vec<&str> = model
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("action "))
+        .filter_map(|rest| rest.split(['(', ' ', ':']).next())
+        .filter(|name| !["init", "commit", "step"].contains(name))
+        .collect();
+    assert_eq!(declared, ACTIONS);
+    let written: BTreeSet<&str> = model
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(|line| line.split('"').skip(1).step_by(2))
+        .filter(|text| !text.is_empty() && *text != "init" && !declared.contains(text))
+        .collect();
+    let outcomes: BTreeSet<&str> = OUTCOMES.into_iter().chain(["guard-refused"]).collect();
+    assert_eq!(written, outcomes);
 }
 
 /// Both binders' real processes take every step of the committed traces in
@@ -1022,20 +1391,20 @@ fn generated_traces_replay() {
     )
     .unwrap();
     assert!(status.success(), "trace generation completed");
-    let generated = FIXTURES.map(|(name, committed)| {
+    let generated = FIXTURES.map(|(name, committed, count)| {
         let generated = fs::read_to_string(out.join(format!("{name}.itf.json"))).unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(&generated).unwrap(),
             serde_json::from_str::<Value>(committed).unwrap(),
             "{name}: the committed trace differs from the model's"
         );
-        (name, generated)
+        (name, generated, count)
     });
     let _ = fs::remove_dir_all(&out);
     replay_all(
         generated
             .each_ref()
-            .map(|(name, trace)| (*name, trace.as_str())),
+            .map(|(name, trace, count)| (*name, trace.as_str(), *count)),
     );
 }
 
@@ -1051,12 +1420,13 @@ const LAST: &str = "binderCase::binder::last";
 
 /// A model state that differs from the processes and the tree in one field
 /// fails at its action and names the field: a device lock's holder, a
-/// driver, an owner lock and the action's outcome.
+/// driver, an owner lock, the action's outcome and the device that stands
+/// at an address.
 #[test]
 fn an_altered_model_state_fails_at_its_action() {
     let minus_one = json!({"#bigint": "-1"});
     type Edit<'e> = (usize, Box<dyn Fn(&mut Value) + 'e>, &'e str);
-    let cases: [Edit<'_>; 4] = [
+    let cases: [Edit<'_>; 5] = [
         (
             3,
             Box::new(|st| st["locks"][0] = minus_one.clone()),
@@ -1077,6 +1447,11 @@ fn an_altered_model_state_fails_at_its_action() {
             Box::new(|st| st["outcome"] = json!("")),
             "action 7: outcome is \"contention-refused\", the model has \"\"",
         ),
+        (
+            0,
+            Box::new(|st| st["serial"][0] = json!({"#bigint": "1"})),
+            "action 0: serial is [0,0], the model has [1,0]",
+        ),
     ];
     for (at, edit, error) in cases {
         let trace = edited(|trace| edit(&mut trace["states"][at][STATE]));
@@ -1084,8 +1459,9 @@ fn an_altered_model_state_fails_at_its_action() {
     }
 }
 
-/// A trace of another model text, a trace cut short of its recipe, and a
-/// state whose action differs from its recipe entry are refused.
+/// A trace of another model text, a trace cut short of its recipe, a state
+/// whose action differs from its recipe entry, and a trace cut by its last
+/// action together with that action's recipe entry are refused.
 #[test]
 fn a_stale_model_a_cut_trace_and_an_action_off_its_recipe_are_refused() {
     type Edit = (fn(&mut Value), &'static str);
@@ -1110,6 +1486,18 @@ fn a_stale_model_a_cut_trace_and_an_action_off_its_recipe_are_refused() {
     for (edit, error) in cases {
         assert_eq!(Replay::new().run(&edited(edit)).unwrap_err(), error);
     }
+    // The trace that lost its last action with that action's recipe entry
+    // replays to its end, and its count of actions refuses it.
+    let cut = edited(|trace| {
+        trace["states"].as_array_mut().unwrap().pop();
+        let recipe = &mut trace["#meta"]["binder"]["recipe"];
+        recipe.as_array_mut().unwrap().pop();
+    });
+    let (name, _, count) = FIXTURES[1];
+    assert_eq!(
+        replayed(name, &cut, count).err().as_deref(),
+        Some("lock_gap_prefix: the fixture holds 6 actions, not 7")
+    );
 }
 
 /// A trace that asks for the consultation where the binder's next step is

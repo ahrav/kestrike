@@ -132,7 +132,7 @@ fn the_replay_binds_the_committed_traces_of_its_declaration() {
         ("crates/kestrike/src/bind/replay_fixtures", "binder")
     );
     let steps = DISPATCH.replay_steps(&replay).unwrap().unwrap();
-    assert_eq!(steps, [225u64, 7].map(crate::json::Integer::from));
+    assert_eq!(steps, [225u64, 7, 62].map(crate::json::Integer::from));
     let texts = DISPATCH.inputs(&replay, &source()).unwrap();
     assert_eq!(texts[0].0, "binder.qnt");
     assert_eq!(
@@ -228,12 +228,25 @@ fn the_reach_tables_and_the_campaign_name_every_action_and_outcome_of_the_model(
         .collect();
     let outcomes = OUTCOMES.into_iter().chain(BOOT_OUTCOMES);
     assert_eq!(literals, outcomes.collect());
-    let taken: std::collections::BTreeSet<String> = campaign()
-        .iter()
-        .filter_map(|action| action.split('(').next())
-        .map(str::to_owned)
-        .collect();
-    assert_eq!(taken, ACTIONS.map(str::to_owned).into_iter().collect());
+    let took = |recipe: &[String]| -> std::collections::BTreeSet<String> {
+        let names = recipe.iter().filter_map(|action| action.split('(').next());
+        names.map(str::to_owned).collect()
+    };
+    let [(_, campaign), (_, prefix), (_, boot)] = fixture_recipes();
+    assert_eq!(
+        took(&campaign),
+        ACTIONS.map(str::to_owned).into_iter().collect()
+    );
+    let boot_actions = took(&boot);
+    assert!(
+        BOOT_ACTIONS
+            .iter()
+            .all(|action| boot_actions.contains(*action)),
+        "the trace of a boot's change takes {boot_actions:?}"
+    );
+    let together = took(&[campaign, prefix, boot].concat());
+    let all = declared.iter().map(|action| (*action).to_owned());
+    assert_eq!(together, all.collect());
 }
 
 #[test]

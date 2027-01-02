@@ -29,6 +29,7 @@ use super::fixture::{
 };
 use super::held_directory::HeldDirectory;
 use super::host::{INSTANCE_MARK, InstanceMark, Kernel};
+use super::host_change::{self, Carried};
 use super::identity::{ControllerIdentity, IdentityError};
 use super::kind::DeviceRequest;
 use super::mappings::{Mappings, Marks};
@@ -42,7 +43,7 @@ const V1: &str = VOLUME;
 pub(super) const V2: &str = "vol-0fedcba9876543210";
 pub(super) const X: &str = BDF;
 const Z: &str = "0000:00:1d.0";
-const OTHER_MAC: &str = "0a:11:22:33:44:66";
+pub(super) const OTHER_MAC: &str = "0a:11:22:33:44:66";
 
 pub(super) const ROOT: &str = "/dev/nvme0n1p1 / xfs rw 0 0\n";
 pub(super) const SYSFS: &str = "sysfs /sys sysfs rw 0 0\n";
@@ -132,8 +133,7 @@ impl World {
     }
 
     fn mark(&self, bdf: &str, mark: u64) {
-        let file = self.fixture.host.pci(bdf).join(INSTANCE_MARK);
-        fs::write(file, format!("{mark}\n")).unwrap();
+        host_change::mark(&self.fixture, bdf, mark);
     }
 
     fn unmark(&self, owner: Owner) {
@@ -162,24 +162,7 @@ impl World {
     /// function, `leave` also removes its VFIO group device.
     pub(super) fn leave(&mut self, bdf: &'static str) {
         let name = self.at.remove(bdf).unwrap();
-        let host = &self.fixture.host;
-        let on_vfio = host.driver(bdf).as_deref() == Some("vfio-pci");
-        let group = group_of(bdf);
-        fs::remove_dir_all(host.pci(bdf)).unwrap();
-        fs::remove_file(
-            host.sys
-                .join(format!("kernel/iommu_groups/{group}/devices/{bdf}")),
-        )
-        .unwrap();
-        fs::remove_dir_all(host.sys.join("class/nvme").join(&name)).unwrap();
-        fs::remove_dir_all(host.sys.join("block").join(format!("{name}n1"))).unwrap();
-        fs::remove_dir_all(host.sys.join("class/block").join(format!("{name}n1"))).unwrap();
-        fs::remove_file(host.dev.join(format!("{name}n1"))).unwrap();
-        fs::remove_file(host.dev.join(&name)).unwrap();
-        if on_vfio {
-            fs::remove_file(self.group_node(bdf)).unwrap();
-            fs::remove_dir_all(host.sys.join(format!("class/vfio/noiommu-{group}"))).unwrap();
-        }
+        host_change::leave(&self.fixture, bdf, Carried::Controller(&name));
     }
 
     fn call(&self, op: Op, listed: bool) -> Outcome {
@@ -314,8 +297,7 @@ impl World {
     /// `Owner::A`'s record belongs to the boot preceding [`LATER_BOOT`], and [`X`] is empty.
     fn rebooted() -> Self {
         let world = Self::detached(true);
-        let boot = "proc/sys/kernel/random/boot_id";
-        world.fixture.file(boot, &format!("{LATER_BOOT}\n"));
+        host_change::boot(&world.fixture, LATER_BOOT);
         world
     }
 
@@ -1003,8 +985,7 @@ fn a_detached_release_admits_no_function_that_the_clear_refuses_at_the_recorded_
 #[test]
 fn a_detached_release_holds_the_recorded_eni_of_an_earlier_boot_s_record_to_its_own_check() {
     let world = World::detached_with_eni();
-    let boot = "proc/sys/kernel/random/boot_id";
-    world.fixture.file(boot, &format!("{LATER_BOOT}\n"));
+    host_change::boot(&world.fixture, LATER_BOOT);
     let read = |unmet| match unmet {
         EarlierBoot::Device {
             bdf,
@@ -1320,8 +1301,7 @@ impl World {
         for &(volume, bdf) in places {
             self.attach(volume, bdf);
         }
-        let boot = "proc/sys/kernel/random/boot_id";
-        self.fixture.file(boot, &format!("{LATER_BOOT}\n"));
+        host_change::boot(&self.fixture, LATER_BOOT);
     }
 
     fn two_owners() -> Self {
@@ -1535,7 +1515,7 @@ fn a_release_keeps_its_record_where_the_volume_of_another_owner_s_earlier_record
     );
 }
 
-const OTHER_ENI: &str = "eni-0fedcba9876543210";
+pub(super) const OTHER_ENI: &str = "eni-0fedcba9876543210";
 
 impl World {
     fn bound_at_a_departed_volume_s_address() -> Self {
@@ -1941,8 +1921,7 @@ fn a_release_of_an_earlier_boot_s_record_compares_no_mark_with_the_function_at_i
     let world = World::new();
     world.mark(X, 41);
     world.bound(Owner::A, true);
-    let boot = "proc/sys/kernel/random/boot_id";
-    world.fixture.file(boot, &format!("{LATER_BOOT}\n"));
+    host_change::boot(&world.fixture, LATER_BOOT);
     world.mark(X, 42);
     world.refuses(Op::Release(Owner::A), true, "EarlierBoot");
     assert_eq!(world.driver(X), on_vfio());

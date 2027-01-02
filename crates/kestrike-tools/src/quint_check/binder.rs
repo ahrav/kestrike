@@ -1,4 +1,4 @@
-//! The Quint family `binder`: the cases of `quint/binder.qnt`, their input texts and argv, and the two
+//! The Quint family `binder`: the cases of `quint/binder.qnt`, their input texts and argv, and the three
 //! replay traces the family declares.
 //!
 //! Each case's `binder.qnt` is the model with each mutation applied to its one target. Its `case.qnt` imports
@@ -7,7 +7,7 @@
 //! the one branch whose turn set holds that turn; its verify command steps under `recipe`. Dispatch requires a
 //! nonempty invariant name for `Command::Tlc`. The replay binds the committed traces under
 //! `crates/kestrike/src/bind/replay_fixtures` to the recipes of [`fixture_recipes`]. The campaign takes each
-//! action of [`ACTIONS`] and none of [`BOOT_ACTIONS`].
+//! action of [`ACTIONS`] and none of [`BOOT_ACTIONS`], and the trace of a boot's change takes those three.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
@@ -571,16 +571,63 @@ fn campaign() -> Vec<String> {
     .concat()
 }
 
-/// The recipes of the two traces the replay binds, by trace name, in the order the writer runs them: the
-/// campaign, then the lock-gap prefix of seven actions, which ends with binder 1's lock of the controller.
-pub(crate) fn fixture_recipes() -> [(&'static str, Vec<String>); 2] {
+/// `boot_change` returns the 62 actions of the trace of a boot's change, in order, over binders 0 and 1. The
+/// recipe takes each action of [`BOOT_ACTIONS`] and reaches each outcome of [`BOOT_OUTCOMES`], each beside
+/// the other binder's record. Both binders write a record and stand under their locks at the first reboot,
+/// behind which another ENI stands at its address. Binder 0 then binds over its earlier record of the
+/// controller, once into a rollback that writes that record's mark again and once to its end, and binder 1
+/// clears its earlier record. Behind the second reboot another controller stands at its address: binder 1
+/// records both devices and is killed with the controller driverless, binder 0's clear of its earlier record
+/// is refused, the ENI leaves its address, and binder 1's release passes it and restores the controller.
+fn boot_change() -> Vec<String> {
+    let (a, b, both) = (0, 1, [CONTROLLER, ENI]);
+    let recorded = [start(a, &[CONTROLLER]), publish(a, &[CONTROLLER])].concat();
+    let reboot = |exchanged: u32| vec![format!("reboot(Set({exchanged}))")];
+    [
+        start(b, &[ENI]),
+        publish(b, &[ENI]),
+        recorded.clone(),
+        reboot(ENI),
+        recorded.clone(),
+        refused("secondCapture", a, CONTROLLER),
+        act("republish", a),
+        act("rollbackReturn", a),
+        recorded,
+        moved(a, CONTROLLER, 4),
+        act("bindReturn", a),
+        read(b, &[ENI]),
+        act("unlink", b),
+        act("releaseReturn", b),
+        reboot(CONTROLLER),
+        start(b, &both),
+        publish(b, &both),
+        moved(b, CONTROLLER, 3),
+        act("crash", b),
+        read(a, &[CONTROLLER]),
+        vec![format!("depart({ENI})")],
+        read(b, &[CONTROLLER]),
+        restore(b, CONTROLLER, "restore", 1),
+        act("unlink", b),
+        act("releaseReturn", b),
+    ]
+    .concat()
+}
+
+/// The recipes of the three traces the replay binds, by trace name, in the order the writer runs them: the
+/// campaign, the lock-gap prefix of seven actions, which ends with binder 1's lock of the controller, and the
+/// trace of a boot's change.
+pub(crate) fn fixture_recipes() -> [(&'static str, Vec<String>); 3] {
     let prefix = [
         start(0, &[CONTROLLER]),
         act("consultRecords", 0),
         start(1, &[CONTROLLER]),
     ]
     .concat();
-    [("campaign", campaign()), ("lock_gap_prefix", prefix)]
+    [
+        ("campaign", campaign()),
+        ("lock_gap_prefix", prefix),
+        ("boot_change", boot_change()),
+    ]
 }
 
 fn declaration() -> Result<Declaration, Refusal> {

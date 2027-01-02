@@ -411,6 +411,8 @@ mod held_memory;
 #[cfg(test)]
 mod held_sysfs_tests;
 mod host;
+#[cfg(test)]
+mod host_change;
 mod identity;
 #[cfg(test)]
 mod identity_tests;

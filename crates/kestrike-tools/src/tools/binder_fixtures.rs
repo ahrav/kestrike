@@ -8,7 +8,7 @@ pub const NAME: &str = "binder_fixtures";
 
 pub(crate) const MODEL: Model = Model {
     tool: NAME,
-    about: "Binder model traces for the replay against two binder processes: the campaign and the lock-gap prefix.",
+    about: "Binder model traces for the replay against two binder processes: the campaign, the lock-gap prefix and the trace of a boot's change.",
     name: "binder",
     style: Style::Recipe,
     limit: None,
