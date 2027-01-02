@@ -207,8 +207,12 @@ impl MaintainStage {
     }
 }
 
-/// The persistent stage cursors and the root gate, outside every mapping,
-/// written only under that gate. A call ends its hold through the guard's
+/// The persistent stage cursors and the root gate, outside every mapping.
+/// Each word that stands here by itself, `victims` and `expiry_hands` are
+/// written only under that gate. `allowance` is as well; `sweep`, `horizon`,
+/// `runs` and `seen` each have a writer that does not hold it, and the
+/// census of atomic sites names each writer and why that is sound.
+/// A call ends its hold through the guard's
 /// release alone, so the guard drops only when a stage panics, and the
 /// gate's kind makes that drop poison it also in a call made by a thread
 /// that was already unwinding.

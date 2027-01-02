@@ -604,6 +604,7 @@ fn a_serialized_census_that_misreads_its_lock_or_its_writers_refuses() {
                 words.retain(|w| !matches!(w, Value::Object(w) if w.get("struct") == Some(&text("PassCount"))));
             }),
             vec![
+                ("unread-member", CLOSING),
                 ("uncovered-operation", CLOSING),
                 ("writer-without-write", CLOSING),
             ],
@@ -844,6 +845,68 @@ fn planted_writes_and_calls_outside_the_guarded_writers_refuse() {
     )];
     let found = codes(&judged(&CENSUS, &[(&closing, &pairs)]));
     assert_eq!(found, set(&[("unreached-writer", CLOSING)]));
+}
+
+#[test]
+fn a_write_of_an_array_or_a_nested_word_of_a_census_struct_refuses() {
+    let close = "    pub fn close(&self) {";
+    let mut rows: Vec<Row> = Vec::new();
+    for word in ["stage", "victims[0]", "runs.waiters"] {
+        let store = format!("{close}\n        self.maintain.{word}.store(0, Ordering::Relaxed);");
+        rows.push((
+            MAINTAIN,
+            vec![at("reserve.rs", &[(close, &store)])],
+            vec![("unlisted-writer", MAINTAIN)],
+        ));
+    }
+    let start = "impl MaintainCursor {\n";
+    for word in [
+        "&self.victims[1]",
+        "self.seen.era.swap(0, Ordering::Relaxed)",
+    ] {
+        let rogue = format!("{start}    fn rogue(&self) {{\n        let _ = {word};\n    }}\n\n");
+        rows.push((
+            MAINTAIN,
+            vec![at("maintain.rs", &[(start, &rogue)])],
+            vec![("unlisted-writer", MAINTAIN)],
+        ));
+    }
+    judged_rows(rows);
+}
+
+#[test]
+fn a_member_of_a_census_struct_that_nothing_reads_refuses() {
+    let apart = |change: fn(&mut Vec<Value>)| {
+        planted(MAINTAIN, |site| {
+            let Some(Value::Array(apart)) = site.get_mut("apart") else {
+                panic!("the members apart")
+            };
+            change(apart);
+        })
+    };
+    for (census, code) in [
+        (apart(|apart| drop(apart.remove(0))), "unread-member"),
+        (apart(|apart| apart.push(apart[0].clone())), "stale-apart"),
+        (
+            apart(|apart| {
+                let Value::Object(first) = &mut apart[0] else {
+                    panic!("an entry")
+                };
+                first.insert("reason", text(""));
+            }),
+            "unargued-apart",
+        ),
+    ] {
+        let found = of_surface(&judged(&census, &[]), MAINTAIN);
+        assert_eq!(found, set(&[(code, MAINTAIN)]), "{code}");
+    }
+    let plain = "    window: std::sync::Mutex<Window>,\n";
+    let boxed = format!("{plain}    boxed: Box<AtomicU64>,\n");
+    judged_rows(vec![(
+        MAINTAIN,
+        vec![at("maintain.rs", &[(plain, &boxed)])],
+        vec![("unread-member", MAINTAIN)],
+    )]);
 }
 
 #[test]
@@ -1121,7 +1184,11 @@ fn a_struct_field_of_a_static_name_extends_the_glob_listing_the_static_holds() {
     };
     let mut refused = Vec::new();
     let fields = store
-        .atomics(&words, |code, reason| refused.push((code, reason)))
+        .atomics(
+            &words,
+            |_, _| false,
+            |code, reason| refused.push((code, reason)),
+        )
         .unwrap();
     let both = [
         Text::from("crates/k/src/a.rs"),

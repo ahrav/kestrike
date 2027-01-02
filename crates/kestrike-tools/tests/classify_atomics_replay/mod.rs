@@ -7,8 +7,9 @@
 //!
 //! The check places a witness as the receipt verifier's admission places a cited test. So the base
 //! holds the crate's manifest, the workflow file, the test registry and a whole inventory, and each
-//! record its whole form, beside what the recorded command read; the three outputs of each row are
-//! the recorded ones.
+//! record its whole form, beside what the recorded command read. The census of each tree names in
+//! `apart` the members of its serialized surface's struct that are no word of it, which that
+//! command did not ask for. The three outputs of each row are the recorded ones.
 //!
 //! [`standing`] holds the corpus to its record before a row runs: the digest of the record's
 //! members, the base and the rows, the base census's surfaces to [`SURFACES`], a row for each code
@@ -43,7 +44,8 @@ const WITHIN: Duration = Duration::from_secs(120);
 /// `REAPED` bounds the wait for a child killed past `WITHIN`.
 const REAPED: Duration = Duration::from_secs(10);
 
-/// The refusal codes of the census check, in byte order. A corpus stands where each has a row.
+/// The refusal codes of the corpus, in byte order. A corpus stands where each has a row. The check has three more,
+/// `stale-apart`, `unargued-apart` and `unread-member`, which the library's own cases hold.
 const CODES: [&str; 28] = [
     "cut-element",
     "dangling-check",

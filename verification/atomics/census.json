@@ -208,6 +208,11 @@
       "words": [
         {"struct": "CloseCursor", "path": "crates/kestrike/src/storage/closing.rs"},
         {"struct": "PassCount", "path": "crates/kestrike/src/storage/closing.rs"}
+      ],
+      "apart": [
+        {"of": "CloseCursor", "member": "gate", "reason": "the exclusion itself, which the surface storage/gate word covers", "writers": [
+          {"fn": "try_lock", "path": "crates/kestrike/src/storage/gate.rs", "actor": "close_service", "evidence": "pub(crate) fn try_lock(&self)"}
+        ]}
       ]
     },
     {
@@ -228,16 +233,67 @@
         {"fn": "leave_step", "path": "crates/kestrike/src/storage/evict.rs", "actor": "leave_stage", "evidence": "fn leave_step("},
         {"fn": "framed_step", "path": "crates/kestrike/src/storage/evict.rs", "actor": "removal_step, leave_step and expire_step", "evidence": "pub(super) fn framed_step("},
         {"fn": "commit", "path": "crates/kestrike/src/storage/evict.rs", "actor": "framed_step", "evidence": "fn commit("},
-        {"fn": "expire_step", "path": "crates/kestrike/src/storage/expire.rs", "actor": "expiry_stage", "evidence": "pub(crate) fn expire_step("}
+        {"fn": "expire_step", "path": "crates/kestrike/src/storage/expire.rs", "actor": "expiry_stage", "evidence": "pub(crate) fn expire_step("},
+        {"fn": "rest", "path": "crates/kestrike/src/storage/expire.rs", "actor": "expire_step and by_place", "evidence": "fn rest(&self, at: usize, (member, due_s): (u64, u32)) {"},
+        {"fn": "by_place", "path": "crates/kestrike/src/storage/expire.rs", "actor": "expire_step", "evidence": "fn by_place("}
       ],
       "writers_at_once": "one",
       "exclusion": {"fn": "maintain_open", "text": "let guard = self.maintain.gate.try_lock()"},
       "disposition": "serialized",
       "checks": ["storage::maintain_tests::a_second_caller_is_contended_for_one_attempt"],
-      "argument": "The census scans every production file of the storage module, the widest scope the pub(super) fields reach, and finds each write in maintain_open after the root gate's try_lock, in the leave, fill, certify, expiry and headroom stages, which only maintain_open calls under that guard, or in window_step, which only the headroom stage calls, or in removal_step of evict.rs, which only the headroom stage calls and which sets and clears the word that sends an address-ordered volume's next selection to the tail, or in commit of evict.rs, which only framed_step calls, for removal_step, leave_step and expire_step, and which counts a removal the log refused, or in expire_step of expire.rs, which only the expiry stage calls and which rests the expiry sweep's hand behind the step's victim on an address-ordered volume. The totals saturate and decide nothing, so they grant no reclaim authority.",
-      "words": [{"struct": "MaintainCursor", "path": "crates/kestrike/src/storage/maintain.rs"}],
+      "argument": "The census scans every production file of the storage module, the widest scope the pub(super) fields reach, for the cursor's own words, its array victims and the two arrays of Hands, and finds each write in maintain_open after the root gate's try_lock, in the leave, fill, certify, expiry and headroom stages, which only maintain_open calls under that guard, or in window_step, which only the headroom stage calls, or in removal_step of evict.rs, which only the headroom stage calls and which sets and clears the word that sends an address-ordered volume's next selection to the tail, or in commit of evict.rs, which only framed_step calls, for removal_step, leave_step and expire_step, and which counts a removal the log refused, or in expire_step of expire.rs, which only the expiry stage calls and which rests the expiry sweep's hand behind the step's victim on an address-ordered volume. The expiry hands are written in rest alone, for expire_step and by_place. The totals saturate and decide nothing, so they grant no reclaim authority. The members apart are no part of this: each names its writers and what they hold, the census finds every write of a struct's words in them, and sweep, horizon, runs and seen each have a writer without the root gate.",
+      "words": [
+        {"struct": "MaintainCursor", "path": "crates/kestrike/src/storage/maintain.rs"},
+        {"struct": "Hands", "path": "crates/kestrike/src/storage/expire.rs"}
+      ],
+      "apart": [
+        {"of": "MaintainCursor", "member": "gate", "reason": "the exclusion itself, whose word is that of storage/gate word", "writers": [
+          {"fn": "try_lock", "path": "crates/kestrike/src/storage/gate.rs", "actor": "maintain_open", "evidence": "pub(crate) fn try_lock(&self)"}
+        ]},
+        {"of": "MaintainCursor", "member": "window", "reason": "no atomic: a mutex that each writer takes, the headroom stage and the storage's set-up among them", "writers": [
+          {"fn": "window", "actor": "each caller, through the guard it returns", "evidence": "pub(super) fn window(&self) -> std::sync::MutexGuard<'_, Window> {"}
+        ]},
+        {"of": "MaintainCursor", "member": "allowance", "struct": "AllowanceRound", "path": "crates/kestrike/src/storage/evict.rs", "reason": "written under the root gate alone: removal_step ends a round and hands it to select_within_allowance, which stores it, and only the headroom stage calls removal_step. The two methods are named as those of other types, so the census reads their writes and not their callers", "writers": [
+          {"fn": "store", "path": "crates/kestrike/src/storage/evict.rs", "actor": "select_within_allowance, for removal_step", "evidence": "fn store(&self, room: u64, at: u64, rest: usize) {"},
+          {"fn": "end", "path": "crates/kestrike/src/storage/evict.rs", "actor": "removal_step and select_within_allowance", "evidence": "pub(super) fn end(&self) { self.room.store(NO_ROUND, Ordering::Relaxed);"}
+        ]},
+        {"of": "MaintainCursor", "member": "sweep", "struct": "SweepWords", "path": "crates/kestrike/src/storage/evict.rs", "reason": "carry, resume, write and count run for removal_step under the root gate, and the first three under the pool gate as well. sweep_behind_load runs without the root gate: the commit of a warm load calls it once, under the pool gate, as the load ends. So victims has two writers with no gate in common, count and the load. Each word is a hint of where the hand turns: a count that the other overwrites moves that turn by one victim, and no removal rests on it. The product drives the load and the maintenance from one thread", "writers": [
+          {"fn": "carry", "path": "crates/kestrike/src/storage/evict.rs", "actor": "the walk of a selection", "evidence": "fn carry(&self, at: u32,"},
+          {"fn": "resume", "path": "crates/kestrike/src/storage/evict.rs", "actor": "the selection", "evidence": "fn resume(&self, at: u32)"},
+          {"fn": "write", "path": "crates/kestrike/src/storage/evict.rs", "actor": "the selection and sweep_behind_load", "evidence": "fn write(&self, sweep: Sweep) {"},
+          {"fn": "count", "path": "crates/kestrike/src/storage/evict.rs", "actor": "removal_step", "evidence": "fn count(&self) {"},
+          {"fn": "sweep_behind_load", "path": "crates/kestrike/src/storage/evict.rs", "actor": "the commit of a warm load", "evidence": "pub(crate) fn sweep_behind_load(&self, clock: u64, members: u64) {"}
+        ], "foreign": [
+          {"path": "crates/kestrike/src/storage/evict.rs", "fn": "removal_step", "word": "victims", "receiver": "self.maintain", "reason": "the cursor's own array of that name"}
+        ]},
+        {"of": "MaintainCursor", "member": "horizon", "struct": "Horizon", "path": "crates/kestrike/src/storage/horizon.rs", "reason": "hit runs with no gate held: each reader's hit loads held and hits and stores both again, beside other readers and beside names and load. names runs for removal_step under the root gate, and load for the commit of a warm load under the pool gate. Hits of several threads may lose each other's steps: the horizon decides which member leaves first, and no safety rule reads it", "writers": [
+          {"fn": "hit", "path": "crates/kestrike/src/storage/horizon.rs", "actor": "each reader's hit", "evidence": "pub(super) fn hit(&self, step: u64, clock: u64) {"},
+          {"fn": "names", "path": "crates/kestrike/src/storage/horizon.rs", "actor": "removal_step", "evidence": "pub(super) fn names(&self, clock: u64, members: u32) -> u64 {"},
+          {"fn": "load", "path": "crates/kestrike/src/storage/horizon.rs", "actor": "sweep_behind_load", "evidence": "pub(super) fn load(&self, before: u64, clock: u64) {"}
+        ]},
+        {"of": "MaintainCursor", "member": "runs", "struct": "RunWords", "path": "crates/kestrike/src/storage/runs.rs", "reason": "await_runs runs with no gate held, on the owner's thread ahead of maintain in the same turn, and is public. Its fetch_max of refused_run meets the swap of turn_runs, so neither loses a refusal; awaited_us and waiters have no other writer. set_large_places and follow_fills run at the set-up, ahead of the first use. take_runs adds to taken under the pool gate. turn_runs writes refused_run and pressed under the root gate. The words say how much room is made ahead of the uploads, and a stale one moves that by one turn", "writers": [
+          {"fn": "await_runs", "actor": "the owner", "evidence": "pub fn await_runs(&self, waiting: u32, refused: u64, now_us: u64) {"},
+          {"fn": "turn_runs", "actor": "headroom_stage", "evidence": "fn turn_runs("},
+          {"fn": "take_runs", "actor": "reservations", "evidence": "pub(super) fn take_runs("},
+          {"fn": "set_large_places", "actor": "set-up", "evidence": "pub(crate) fn set_large_places("},
+          {"fn": "follow_fills", "actor": "set-up", "evidence": "pub(crate) fn follow_fills("}
+        ], "foreign": [
+          {"path": "crates/kestrike/src/storage/volume/warm.rs", "fn": "lane_runs", "word": "taken", "receiver": "&merge", "reason": "a borrow of the merge's plain counts"},
+          {"path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/shipped.rs", "fn": "lived", "word": "taken", "receiver": "control", "reason": "a hardware case's own word"},
+          {"path": "crates/kestrike/src/storage/device/spdk/hardware_tests/gated/cut/wire.rs", "fn": "receive", "word": "taken", "receiver": "self", "reason": "a hardware case's own plain buffer"},
+          {"path": "crates/kestrike/src/storage/device/spdk/hardware_tests/gated/cut/wire.rs", "fn": "receive", "word": "taken", "receiver": "&mut self", "reason": "a hardware case's own plain buffer"},
+          {"path": "crates/kestrike/src/storage/device/spdk/hardware_tests/gated/ops.rs", "fn": "ended", "word": "taken", "receiver": "&mut self", "reason": "a hardware case's own plain record of a get"},
+          {"path": "crates/kestrike/src/storage/device/spdk/hardware_tests/gated/owner.rs", "fn": "written", "word": "taken", "receiver": "self", "reason": "a hardware case's own word"}
+        ]},
+        {"of": "MaintainCursor", "member": "seen", "struct": "Seen", "reason": "see runs in maintain_open under the root gate and writes every word but under. judged_under alone writes under, for service_passes, under the pool gate: for the reclaim stage, for the close's sweep under the close gate, and for service, which is public. maintain_due compares the words with no gate held, and a stale one there asks one maintenance call more or leaves it to a later look", "writers": [
+          {"fn": "see", "actor": "maintain_open", "evidence": "fn see(&self, settled: bool, more_work: bool) {"},
+          {"fn": "judged_under", "actor": "service_passes", "evidence": "pub(super) fn judged_under(&self, frontier: u64) {"}
+        ]}
+      ],
       "foreign": [
         {"path": "crates/kestrike/src/storage/closing.rs", "fn": "advance", "word": "stage", "receiver": "self.close", "reason": "CloseCursor's own stage word, which the closing cursor surface classifies"},
+        {"path": "crates/kestrike/src/storage/evict.rs", "fn": "write", "word": "victims", "receiver": "self", "reason": "the sweep's own count of that name, which the entry of sweep reads"},
+        {"path": "crates/kestrike/src/storage/evict.rs", "fn": "count", "word": "victims", "receiver": "self", "reason": "the sweep's own count of that name, which the entry of sweep reads"},
         {"path": "crates/kestrike/src/storage/volume/tick.rs", "fn": "apply_read", "word": "stage", "receiver": "&record", "reason": "a borrow of a read record's plain stage field in a match"},
         {"path": "crates/kestrike/src/storage/device/spdk/hardware_tests/gated/instants.rs", "fn": "refusal", "word": "refused", "receiver": "&mut self", "reason": "the watch's own plain flag of a refusal it told, in a hardware case"},
         {"path": "crates/kestrike/src/storage/device/spdk/hardware_tests/pair/holder.rs", "fn": "judged", "word": "refused", "receiver": "&self", "reason": "a borrow of the holder summary's plain refusal text, in a hardware case"}

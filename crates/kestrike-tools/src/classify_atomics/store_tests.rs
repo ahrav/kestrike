@@ -158,7 +158,11 @@ fn a_source_read_failure_reaches_the_word_as_an_end_or_a_refusal() {
             std::io::Error::from_raw_os_error(libc::ENOMEM)
         }));
         let mut refs = Vec::new();
-        let result = store.atomics(&[static_word("src", "X")], |code, r| refs.push((code, r)));
+        let result = store.atomics(
+            &[static_word("src", "X")],
+            |_, _| false,
+            |code, r| refs.push((code, r)),
+        );
         assert!(super::store::READ_ERROR.take().is_none());
         if alloc {
             assert_eq!(result, Err(super::End::SourceMemory));
@@ -229,7 +233,11 @@ fn a_word_at_the_readers_maximum_depth_keeps_its_complete_refusal() {
     let word = crate::json::parse_unique(&format!("{{\"a\":{value}}}")).unwrap();
     let mut refs = Vec::new();
     Store::new(&top())
-        .atomics(&[word], |code, reason| refs.push((code, reason)))
+        .atomics(
+            &[word],
+            |_, _| false,
+            |code, reason| refs.push((code, reason)),
+        )
         .unwrap();
     assert_eq!(
         refs,
@@ -263,6 +271,7 @@ fn a_failed_close_caches_an_unreadable_source_and_refuses_its_word() {
     let read = store
         .atomics(
             &[static_word("src.rs", "X"), static_word("./src.rs", "X")],
+            |_, _| false,
             |code, reason| refs.push((code, reason)),
         )
         .unwrap();
@@ -294,9 +303,11 @@ fn a_long_static_keeps_its_complete_name_and_visible_path() {
     )
     .unwrap();
     let fields = Store::new(&dir.0)
-        .atomics(&[static_word("src.rs", &name)], |code, _| {
-            panic!("unexpected {code}")
-        })
+        .atomics(
+            &[static_word("src.rs", &name)],
+            |_, _| false,
+            |code, _| panic!("unexpected {code}"),
+        )
         .unwrap();
     assert_eq!(fields.len(), 1);
     assert!(fields[0].0.to_str() == Some(name.as_str()));

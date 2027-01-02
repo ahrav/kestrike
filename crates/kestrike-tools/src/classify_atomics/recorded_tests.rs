@@ -242,9 +242,11 @@ fn run(
         "visible" => names(store.visible(&Text::from(string(&a[0])), string(&a[1]))?),
         "atomics" => Value::Array(
             store
-                .atomics(list(&a[0]), |code, reason| {
-                    refs.push(Value::Array(vec![val(code), Value::String(reason)]))
-                })?
+                .atomics(
+                    list(&a[0]),
+                    |_, _| false,
+                    |code, reason| refs.push(Value::Array(vec![val(code), Value::String(reason)])),
+                )?
                 .into_iter()
                 .map(|(key, files)| Value::Array(vec![Value::String(key), names(files)]))
                 .collect(),

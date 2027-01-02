@@ -9,6 +9,7 @@ use std::{
 
 use super::{
     End, Store,
+    scan::bracketed,
     spans::{VIS, body_start},
 };
 use crate::classes::{SPACE, WORD, compiled, is_word};
@@ -22,8 +23,17 @@ static STATIC: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"(?m)^({})s
 static ATOMIC: LazyLock<String> =
     LazyLock::new(|| format!(r"{SPACE}*:{SPACE}*(?:[{WORD}:]*::)?Atomic{WORD}+"));
 static STATIC_TYPE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"^{}", *ATOMIC)));
-static FIELD: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"(?m)^({})({WORD}+){}", *VIS, *ATOMIC)));
+static MEMBER: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"^({})({WORD}+){SPACE}*:{SPACE}*((?s:.+?)){SPACE}*$",
+        *VIS
+    ))
+});
+static MEMBER_TYPE: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"^(?:\[{SPACE}*)*(?:[{WORD}:]*::)?({WORD}+)(?:<[^<>]*>)?(?:{SPACE}*;[^,:;]*\])*$"
+    ))
+});
 
 // A refusal escapes code points outside the assigned set of Unicode 13.0.
 static UNASSIGNED: LazyLock<Regex> = LazyLock::new(|| compiled(r"[\P{age:13.0}\p{Cn}]"));
@@ -117,7 +127,51 @@ fn static_header<'a>(source: &'a str, name: &Text) -> Option<&'a str> {
     })
 }
 
-fn struct_fields(source: &str, name: &Text) -> Option<Vec<(Text, String)>> {
+/// A member of a struct: its visibility, its name, and the last name of its type, or of the elements of its array. A
+/// type of any other form has no such name, and neither has a part of the struct that reads as no member.
+struct Member {
+    header: String,
+    name: Text,
+    kind: Option<String>,
+}
+
+/// The parts of a struct's body between its commas, where no bracket is open.
+fn elements(body: &str) -> Vec<&str> {
+    let (mut depth, mut start, mut last) = (0i64, 0, ' ');
+    let mut found = Vec::new();
+    for (i, c) in body.char_indices() {
+        match c {
+            '(' | '[' | '{' | '<' => depth += 1,
+            '>' if last == '-' => (),
+            ')' | ']' | '}' | '>' => depth -= 1,
+            ',' if depth == 0 => {
+                found.push(&body[start..i]);
+                start = i + 1;
+            }
+            _ => (),
+        }
+        last = c;
+    }
+    found.push(&body[start..]);
+    found
+}
+
+fn past_attributes(mut element: &str) -> &str {
+    let space = |c| is_space(u32::from(c));
+    loop {
+        element = element.trim_start_matches(space);
+        let Some(end) = element
+            .starts_with('#')
+            .then(|| bracketed(element, 1))
+            .flatten()
+        else {
+            return element;
+        };
+        element = &element[end..];
+    }
+}
+
+fn struct_members(source: &str, name: &Text) -> Option<Vec<Member>> {
     let open = named(source, name.to_str()?, &STRUCT, |_, after| {
         let word = |c: Option<char>| c.is_some_and(is_word);
         if word(source[..after].chars().next_back()) == word(source[after..].chars().next()) {
@@ -126,26 +180,53 @@ fn struct_fields(source: &str, name: &Text) -> Option<Vec<(Text, String)>> {
         body_start(source, after)
     })?;
     let end = closing(source, open)?;
+    let member = |element: &str| match MEMBER.captures(element) {
+        Some(c) => Member {
+            header: c[1].to_owned(),
+            name: Text::from(&c[2]),
+            kind: MEMBER_TYPE.captures(&c[3]).map(|c| c[1].to_owned()),
+        },
+        None => Member {
+            header: String::new(),
+            name: Text::from(element.trim()),
+            kind: None,
+        },
+    };
     Some(
-        FIELD
-            .captures_iter(&source[open + 1..end - 1])
-            .map(|c| (Text::from(&c[2]), c[1].to_owned()))
+        elements(&source[open + 1..end - 1])
+            .into_iter()
+            .map(past_attributes)
+            .filter(|element| !element.is_empty())
+            .map(member)
             .collect(),
     )
 }
 
 impl Store {
     /// Word entries must come from a depth-bounded census: refusal formatting recurses once per level. The sink receives each refusal before the next entry.
+    /// Each member of a listed struct is an atomic by name or an array of them, has a listed struct as its type, or is
+    /// one for which `apart`, asked with the struct and the member, answers true. Every other member is refused.
     /// A struct field that a `pub` or `pub(super)` static of its name already holds grows that static's list
     /// in place: every holder in `fields` and in the store's glob cache that shares the list takes the grown
     /// one, so a later `globbed` of that glob returns it too, while lists returned earlier keep their files.
     pub fn atomics(
         &mut self,
         words: &[Value],
+        mut apart: impl FnMut(&Text, &Text) -> bool,
         mut refuse: impl FnMut(&'static str, Text),
     ) -> Result<Fields, End> {
         let mut fields = Fields::new();
         let mut positions = HashMap::new();
+        let listed: Vec<&Text> = words
+            .iter()
+            .filter_map(|word| match word {
+                Value::Object(entry) => match entry.get("struct") {
+                    Some(Value::String(name)) => Some(name),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
         for word in words {
             let Value::Object(entry) = word else {
                 return Err(End::WordEntry);
@@ -186,10 +267,30 @@ impl Store {
                 }
                 continue;
             }
-            let Some(declared) = struct_fields(&source, name) else {
+            let Some(members) = struct_members(&source, name) else {
                 refuse("missing-source", text!(path, " declares no struct ", name));
                 continue;
             };
+            let mut declared = Vec::new();
+            for member in members {
+                let kind = member.kind.as_deref().unwrap_or("");
+                if kind.len() > "Atomic".len() && kind.starts_with("Atomic") {
+                    declared.push((member.name, member.header));
+                } else if !listed.iter().any(|name| *name == &kind) && !apart(name, &member.name) {
+                    refuse(
+                        "unread-member",
+                        text!(
+                            "member ",
+                            member.name,
+                            " of struct ",
+                            name,
+                            " in ",
+                            path,
+                            " is no atomic by name, of no listed struct and not named apart"
+                        ),
+                    );
+                }
+            }
             if declared.is_empty() {
                 refuse(
                     "missing-source",

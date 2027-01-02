@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::scan::boundary;
-use super::serialized::Refusals;
+use super::serialized::{Refusals, objects};
 use super::words::entry_repr;
 use super::{End, Store, View, flat};
 use crate::classes::{SPACE, WORD, bounded_iter, compiled};
@@ -400,7 +400,9 @@ impl Census {
         if writers.is_empty() {
             out.push(("missing-writer", Text::from("the surface names no writer")));
         }
-        for writer in &writers {
+        let apart = objects(site.get("apart")).into_iter();
+        let apart = apart.flat_map(|entry| objects(entry.get("writers")));
+        for writer in writers.iter().copied().chain(apart) {
             let place = writer.get("path").unwrap_or(&path).clone();
             let named = ["fn", "actor"]
                 .iter()
