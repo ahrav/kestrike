@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-b-table-is-bounded-and-generations-do-not-cross-older-promise-stands",
+  "kind": "contract-change",
+  "changed": "The invariant of b-table-is-bounded-and-generations-do-not-cross in verification/obligations.json holds its older clause on the reused entry again, word for word as it stood ahead of the change that replaced it: at the last generation, and there alone, the first ticket retires its entry and the second submit is refused. It stands where the record read that at the last generation no second request stands on the entry at a higher generation. The sentence that gives the retirement and the refusal to the enumeration of six calls (the record b-table-holds-over-every-sequence-of-six-calls) stands directly behind it as it stood. Nothing that the record promised is taken out, and no line of the table changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-table-is-bounded-and-generations-do-not-cross",
+    "reason": "The record promises again what the table does with a reused entry at its last generation. Its proof of the reused entry, net::driver::table_kani::verification::a_stale_ticket_of_a_reused_entry_reads_gone, is the record's own check of the clause, and the enumeration of six calls holds the retirement and the refusal as before."
+  }
+}

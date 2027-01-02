@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-b-program-words-older-promises-stand",
+  "kind": "contract-change",
+  "changed": "The invariant of b-program-words in verification/obligations.json holds two older clauses again, word for word as they stood ahead of the changes that replaced them, each with a notice directly behind it. The clause on the word put reads again that a served start writes ok for the word put by the last of its attempts, where it read by the last of its attempts that ended Published. Its notice, NOT KEPT, names the one case in which the program does not keep it: a put whose publication stood under a session that the word did not read is put again, and where no later attempt publishes, the reply still reads ok. The clause on the gets of check requests reads again each get complete with the expected digest, for every arm, where it read so under the arm control alone. Its notice names the arms restart and takeover, under which a get of another object than the last put's may read Missing while ok reads true and open reads cold. What the later text added beside the two weakenings stands as it stood: the clause on the arms restart and takeover, the refusal check:session under the arm control, and the keys open and first_hit_ms. Each notice says as well for which inputs the clause is kept, with the case that shows it. Nothing that the record promised is taken out, and no case, no control and no line of the program changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-program-words",
+    "reason": "The record states the two older promises again and says behind each the one case in which the program does not keep it, with the name of the case of the tree that shows that case: native::hosted::words::tests::a_put_that_published_unread_and_was_then_left_unanswered_replies_with_its_published_attempt for the word put, and the first row of words::check_requests_under_an_arm_holds_the_owners_of_the_last_two_puts_and_their_tenures of the test target client_cli for the gets. A notice withdraws and limits nothing: the older words stand as what the program owes, and the notice tells a reader where a run shows otherwise."
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-b-configuration-refuses-invalid-sizes-older-promise-stands",
+  "kind": "contract-change",
+  "changed": "The invariant of b-configuration-refuses-invalid-sizes in verification/obligations.json holds one older clause again, word for word as it stood ahead of the change that replaced it: the refusals of the request driver's own rule of a slot list over the clients, and of a declared number that is no shard number, name the slots. A notice, NOT KEPT, stands directly behind it and names the one case in which the configuration does not keep it: where the rule refuses the list over the clients and takes it over the peers, the refusal names the clients. The later clause stands behind the notice as it stood: the list at fault is named by the same rule, the slots where the list stands over neither and the clients where it stands over the peers, and a peer list of another count than the clients names the dataplane's peers. The notice says as well for which inputs the clause is kept, with the case that shows it. Nothing that the record promised is taken out, and no case, no control and no line of the configuration changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-configuration-refuses-invalid-sizes",
+    "reason": "The record states the older promise again and says behind it the one case in which the configuration does not keep it, with the case of the tree that shows that case: two rows of the table that native::hosted::config_tests::every_bound_of_the_configuration_is_refused_by_its_field_s_name runs, a slot of an owner and its standby with no client for the standby, and a third client that the slot of two does not list, each refused under the clients. A notice withdraws and limits nothing."
+  }
+}

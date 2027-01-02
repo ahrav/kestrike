@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-hosted-counters-tell-a-failed-poll-and-a-port-recovery-older-promise-stands",
+  "kind": "contract-change",
+  "changed": "The invariant of hosted-counters-tell-a-failed-poll-and-a-port-recovery in verification/obligations.json keeps its older clause, that the two snapshots differ in the count of failed polls and the last failure and in no other member, and the clause that a later change put behind it, on the count of turns, becomes a notice. The notice, NOT KEPT, stands directly behind the older clause and names the one member for which it is not kept: the count of turns, since the turns ahead of the stepped ones run free and their number can differ between two runs, so the record's case compares that count's rise over the nine stepped turns. The notice says what the replaced clause said and names the case. The notice says as well for which inputs the clause is kept, with the case that shows it. Nothing that the record promised is taken out, and no case, no control and no line of the runtime changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "hosted-counters-tell-a-failed-poll-and-a-port-recovery",
+    "reason": "The record states its older promise with the one member for which a run does not keep it, and names the case of the tree that shows it: native::hosted::runtime_tests::further_counts::a_link_that_fails_the_client_s_calls_reads_otherwise_than_an_owner_that_stays_silent, which reads each snapshot's count of turns as its rise over the nine stepped turns. A notice withdraws and limits nothing."
+  }
+}

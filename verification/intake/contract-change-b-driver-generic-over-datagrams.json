@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-b-driver-generic-over-datagrams",
+  "kind": "contract-change",
+  "changed": "The invariant of b-driver-generic-over-datagrams in verification/obligations.json holds its older clause again, word for word as it stood ahead of the change that replaced it: no call of the driver allocates. The later clause stands directly behind it as it stood and says how the record's case counts: the count of this thread's heap allocations (crates/kestrike/src/instrument.rs, allocations), read ahead of and behind each submit, take and turn of the driver that the scene makes, rises by none over the run, with the simulated link's own allocations kept out of that count. Nothing that the record promised is taken out, and no line of the driver changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-driver-generic-over-datagrams",
+    "reason": "The record promises again that no call of the driver allocates and keeps beside the promise what its case measures of it. The case drains a scene of crates/kestrike/src/net/driver_tests.rs, which sums this thread's allocations over the calls of the driver that it brackets and requires a sum of zero at the drain."
+  }
+}

@@ -81,10 +81,19 @@
  * The step `put` is a caller that puts again, as the hosted program's is:
  * behind an attempt that ended otherwise than published, stopped or contained
  * it rests REST_US and submits the same key, version and bytes as a new
- * write, by this program's decision and never by the library's, and so it
- * does behind an attempt that ended published under a session it did not
- * read, until one attempt ends published with one session at both of the
- * step's reads of it. The step's deadline bounds the submit of a further
+ * write, by this program's decision and never by the library's, while that
+ * leaves time ahead of the step's deadline, until one attempt ends
+ * published. NOT KEPT for an attempt that ended published under a session
+ * that the step did not read: the step puts again, and where no later
+ * attempt publishes its reply still reads `ok`, shown by the case
+ * `a_put_published_under_a_session_it_did_not_read_is_put_again_and_its_published_attempt_stands`
+ * of `crates/kestrike-c/tests/c_client.rs`; kept for a put of which no
+ * attempt ended so, shown by the case
+ * `a_put_puts_again_to_its_limit_and_ends_at_once_where_it_is_refused_stopped_or_contained`
+ * of that file. It does the same behind an attempt that ended published
+ * under a session it did not read, until one attempt ends published with
+ * one session at both of the step's reads of it. The step's deadline bounds
+ * the submit of a further
  * attempt and not the step's return: the step reads the clock ahead of the
  * rest and again behind it, and submits only where the first read stands
  * more than the rest ahead of the deadline and the second still ahead of it.
@@ -98,7 +107,19 @@
  * no pattern for a service. Its reply states the count of its attempts as
  * `attempts` and, where no attempt ended published, as `refused` the owner's
  * status of the latest attempt that ended failed with one, also where a later
- * attempt ended otherwise at the step's limit. The put's fact and its time
+ * attempt ended otherwise at the step's limit. The put's fact names the last
+ * attempt's ending and `refused` the status of that attempt or of an earlier
+ * one, so a failed reply of more than one attempt does not say that the
+ * object is unpublished: an attempt that ended unknown may have published.
+ * NOT KEPT for a put of which an attempt ended published and a later one
+ * did not: the fact names the published attempt and not the last, shown by
+ * the case
+ * `a_put_published_under_a_session_it_did_not_read_is_put_again_and_its_published_attempt_stands`
+ * of `crates/kestrike-c/tests/c_client.rs`; kept for a put whose last
+ * attempt ended published and for a put of which no attempt did, shown by
+ * the case
+ * `a_put_puts_again_to_its_limit_and_ends_at_once_where_it_is_refused_stopped_or_contained`
+ * of that file. The put's fact and its time
  * are of the last attempt that ended published and, where none did, of the
  * last attempt; where one did, the reply reads `ok` with no `refused`, also
  * where a later attempt ended stopped or contained, so an `ok` does not say

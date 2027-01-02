@@ -465,18 +465,28 @@
 //!   `Contained`, a failed put of any status and a put that may have
 //!   published among them, it rests 5 ms and submits the same key, version
 //!   and bytes as a new write, while that leaves time ahead of the step's
-//!   deadline. It ends at the first attempt that ends `Published` with the
+//!   deadline. It ends at the first `Published` or at that limit, with the
+//!   last attempt's ending as its answer, and its reply states the count
+//!   of its attempts as `attempts` and, for a put that did not publish,
+//!   the owner's status of its latest attempt that ended `Failed` as
+//!   `refused`, whatever the last attempt's ending: an attempt the limit
+//!   cut says nothing of the owner. NOT KEPT for an attempt that ended
+//!   `Published` under a session that the word did not read: the word puts
+//!   again, and where no later attempt publishes its reply still reads
+//!   `ok`, shown by the case
+//!   `a_put_that_published_unread_and_was_then_left_unanswered_replies_with_its_published_attempt`
+//!   of `crates/kestrike/src/native/hosted/words_tests.rs`; kept for a put
+//!   of which no attempt ended so, shown by the cases
+//!   `a_put_whose_attempt_began_with_no_session_states_the_session_it_published_under`
+//!   and `a_put_the_owner_refuses_is_put_again_and_its_reply_names_the_last_status`
+//!   of that file. It ends at the first attempt that ends `Published` with the
 //!   same session read ahead of its submit and behind its completion, as
 //!   stated below; at an attempt that ends `Stopped` or `Contained`; at a
 //!   submit the table refuses for another cause than want of a free
 //!   entry; or at that limit. Its answer is the ending of its last attempt
 //!   that ended `Published`, or of its last attempt where none did: the
 //!   put fact and its `us` are of that attempt, which need not be the
-//!   last. Its reply states the count of its attempts as `attempts`
-//!   and, for a put that did not publish,
-//!   the owner's status of its latest attempt that ended `Failed` as
-//!   `refused`, whatever the last attempt's ending: an attempt the limit
-//!   cut says nothing of the owner. An attempt is one turn of the word at
+//!   last. An attempt is one turn of the word at
 //!   its put, to one ending: a submit the table refused
 //!   for want of a free entry, and a request that ended with nothing sent,
 //!   are offered again after 1 ms inside the attempt and counted with it,
@@ -615,11 +625,19 @@
 //! four puts read `Published`, the start's put fact holds one put or more
 //! and each of its puts is of the generation that seed and cycle give,
 //! their sum, and reads
-//! `Published`, under `control` the gets of all of them read `Complete` with the digest of
-//! the bytes the seed gives, where an event arm asks of the gets what the
-//! next paragraph states, the miss names the seed's absent key and reads
+//! `Published`, the gets of all of them read `Complete` with the digest of
+//! the bytes the seed gives, the miss names the seed's absent key and reads
 //! `Missing`, and `--gets` gets
 //! from `--threads` threads read `Complete` with their objects' digests.
+//! NOT KEPT under `restart` and `takeover`: a get of another object than
+//! the last put's may read `Missing` and `ok` still reads true, with `open`
+//! at `cold`, shown by the first row of the case
+//! `check_requests_under_an_arm_holds_the_owners_of_the_last_two_puts_and_their_tenures`
+//! of `crates/kestrike/tests/client_cli.rs`; kept under `control` and,
+//! under each arm, for the gets of the last put's object, shown by that
+//! case's rows of a control over a missed fill set and of a restart whose
+//! last put read `Missing`. An event arm asks
+//! of the gets what the next paragraph states.
 //! It takes `--threads` and `--gets` as `concurrent-gets` does and exits 2
 //! for a count that word refuses.
 //!
