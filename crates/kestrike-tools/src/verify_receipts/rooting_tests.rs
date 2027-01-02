@@ -7,8 +7,8 @@ use std::path::Path;
 use toml::de::{DeTable, DeValue};
 
 use super::{
-    COMPARED, Kind, Listed, Named, Rooting, candidates, components, declared, member,
-    names_library, rooting, rooting_and_harness,
+    COMPARED, ENTRIES, Kind, Listed, MATCHES, Named, Rooting, candidates, components, declared,
+    member, names_library, rooting, rooting_and_harness,
 };
 use crate::paths::tests::Scratch;
 use crate::verify_receipts::fault::Fault;
@@ -2413,6 +2413,62 @@ fn a_manifest_or_a_discovery_directory_linked_out_of_the_checkout_is_refused() {
         let found = rooting(&inside.0, "far", "probe", kind);
         assert_eq!(found, Ok(Rooting::Tests), "{kind:?}");
     }
+}
+
+/// One discovery directory is listed within two budgets: [`ENTRIES`] entries, and
+/// [`MATCHES`] roots of the key. A directory at either budget reads as one below it, and
+/// one entry or one match more is a fault that names the directory.
+#[test]
+fn a_discovery_directory_is_listed_within_an_entry_budget_and_a_match_budget() {
+    let scratch = Scratch::new("rooting-budget");
+    let top = &scratch.0;
+    written(top, &[("crates/far/Cargo.toml", OPEN.as_bytes())]);
+    let tests = top.join("crates/far/tests");
+    written(top, &[("crates/far/tests/probe.rs", b"")]);
+    for at in 1..ENTRIES {
+        fs::write(tests.join(format!("note-{at}.txt")), b"").unwrap();
+    }
+    assert_eq!(
+        rooting(top, "far", "probe", Kind::Every),
+        Ok(Rooting::Tests)
+    );
+    fs::write(tests.join("one-more.txt"), b"").unwrap();
+    let over = |found: &Result<Rooting, Fault>, words: &str| {
+        let told = faulted(found)
+            .map(|(_, reason)| reason.contains("crates/far/tests'") && reason.contains(words));
+        assert_eq!(told, Ok(true), "{found:?}");
+    };
+    let found = rooting(top, "far", "probe", Kind::Every);
+    over(&found, &format!("holds more than {ENTRIES} entries"));
+
+    // The spellings of one key of four separators: sixteen files, and a directory.
+    let colliding = Scratch::new("rooting-budget");
+    let top = &colliding.0;
+    written(top, &[("crates/far/Cargo.toml", OPEN.as_bytes())]);
+    let tests = top.join("crates/far/tests");
+    fs::create_dir_all(&tests).unwrap();
+    for spelling in 0..MATCHES {
+        let separator = |at: usize| if spelling >> at & 1 == 0 { '_' } else { '-' };
+        let name: String = ["a", "b", "c", "d", "e"]
+            .iter()
+            .enumerate()
+            .map(|(at, part)| match at {
+                0 => (*part).to_owned(),
+                _ => format!("{}{part}", separator(at - 1)),
+            })
+            .collect();
+        fs::write(tests.join(format!("{name}.rs")), b"").unwrap();
+    }
+    let found = rooting(top, "far", "a_b_c_d_e", Kind::Every);
+    let counted = "declares the target a_b_c_d_e more than once";
+    let twice = matches!(&found, Ok(Rooting::Unread(clause)) if clause.starts_with(counted));
+    assert!(twice, "{found:?}");
+    written(top, &[("crates/far/tests/a_b_c_d_e/main.rs", b"")]);
+    let found = rooting(top, "far", "a_b_c_d_e", Kind::Every);
+    over(
+        &found,
+        &format!("holds more than {MATCHES} roots of the key a_b_c_d_e"),
+    );
 }
 
 /// The rooting parses a manifest on a thread with a stack of its own, so the depth of a

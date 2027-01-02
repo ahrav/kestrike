@@ -658,16 +658,26 @@ impl Inferred {
     }
 }
 
+/// The most entries of one discovery directory that [`keyed_roots`] lists.
+pub(super) const ENTRIES: usize = 4096;
+
+/// The most roots of one key that [`keyed_roots`] takes from one discovery directory.
+pub(super) const MATCHES: usize = 16;
+
 /// `keyed_roots` lists `directory` of `package` and returns the package-relative paths of the
 /// roots that discovery infers there for `key`, in path order. Discovery matches `key` against
 /// the file stem or directory name after replacing each `-` in that stem or name with `_`.
-/// `keyed_roots` skips each name that starts with `.` or holds bytes outside UTF-8.
+/// `keyed_roots` skips each name that starts with `.` or holds bytes outside UTF-8. It
+/// lists within two budgets: [`ENTRIES`] entries of the directory, charged ahead of each
+/// entry's read, and [`MATCHES`] roots of the key.
 ///
 /// # Errors
 ///
 /// `keyed_roots` returns an empty list when `ownership::ignored` accepts a `read_dir` error
 /// and propagates other `read_dir` errors as `PathError`. It propagates the errors of an
-/// entry's type lookup and of [`Entry::at`] for a directory's `main.rs`.
+/// entry's type lookup and of [`Entry::at`] for a directory's `main.rs`. A directory that
+/// holds more than [`ENTRIES`] entries, or more than [`MATCHES`] roots of `key`, is a
+/// `PathError` that names the directory.
 fn keyed_roots(package: &Path, directory: &str, key: &str) -> Result<Vec<Inferred>, PathError> {
     let listed = package.join(directory);
     let entries = match fs::read_dir(&listed) {
@@ -675,8 +685,13 @@ fn keyed_roots(package: &Path, directory: &str, key: &str) -> Result<Vec<Inferre
         Err(error) if ownership::ignored(&error) => return Ok(Vec::new()),
         Err(error) => return Err(PathError::new(&listed, error)),
     };
+    let over = |words: String| PathError::new(&listed, std::io::Error::other(words));
     let mut found = Vec::new();
-    for entry in entries {
+    for (count, entry) in entries.enumerate() {
+        if count >= ENTRIES {
+            let words = format!("the directory holds more than {ENTRIES} entries");
+            return Err(over(words));
+        }
         let entry = entry.map_err(|error| PathError::new(&listed, error))?;
         let name = entry.file_name();
         let Some(name) = name.to_str().filter(|name| !name.starts_with('.')) else {
@@ -702,6 +717,10 @@ fn keyed_roots(package: &Path, directory: &str, key: &str) -> Result<Vec<Inferre
                     entry,
                 });
             }
+        }
+        if found.len() > MATCHES {
+            let words = format!("the directory holds more than {MATCHES} roots of the key {key}");
+            return Err(over(words));
         }
     }
     found.sort_by(|one, other| one.path.cmp(&other.path));
@@ -1227,7 +1246,9 @@ fn candidates(
 /// [`root_in_checkout`], with the path, for a manifest that
 /// resolves outside the checkout at `top` and for a regular file that discovery infers in
 /// `tests` or `src/bin` and that resolves outside it, as each file of a directory that is
-/// a link out of the checkout does; a `ValueError` fault that names the
+/// a link out of the checkout does; the fault of [`keyed_roots`], with the directory, for
+/// a `tests` or `src/bin` that holds more than [`ENTRIES`] entries or more than
+/// [`MATCHES`] roots of the target's key; a `ValueError` fault that names the
 /// manifest and the line where it holds a carriage return with no line feed behind it, which
 /// ends no line of TOML, while a line that ends in a carriage return and a line feed is read;
 /// a `ValueError` fault that names the
