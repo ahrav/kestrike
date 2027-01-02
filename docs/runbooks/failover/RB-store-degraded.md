@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 106 |
+| Revision | 107 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -993,7 +993,11 @@ them.
   be reached. Neither decides on a hold whose `<run>` opens with `to:`: the guide gives that hold no end,
   and its own run alone goes on under that word. Under a takeover's hold a
   unit that reads `enabled` or runs shows a start that read no hold, on a zone that the named host may
-  run: the reader changes nothing and escalates to `{escalation_owner}` with the file and both words. The service manager reads neither the lock nor the file, so neither stops a boot or an
+  run: the reader changes nothing and escalates to `{escalation_owner}` with the file and both words. Nor does
+  either decide on a hold whose `<run>` opens with `out:`: the reader changes nothing and escalates to
+  `{escalation_owner}`, who decides as
+  [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
+  states. The service manager reads neither the lock nor the file, so neither stops a boot or an
   automatic restart.
 - **Rollback or roll-forward:** before a planned restore, and for a zone taken out of service, while
   `describe-table` still shows the `TableId` this step recorded, the rollback ends this run's hold on each unit, under the unit's lock, taken and kept as the

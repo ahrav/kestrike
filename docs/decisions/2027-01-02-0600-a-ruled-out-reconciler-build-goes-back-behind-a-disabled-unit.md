@@ -29,12 +29,20 @@ order once, as its stopped put-back, and both places refer to it:
    restart would not wait.
 3. Behind the `held` line, and where no other start path and no waiting
    job was read, the file is put back, synced and read back.
-4. Behind the decision, the chosen file is put at the path, synced and
-   read back. Only then does the entry return the unit to the boot setting
-   that the `hold` line carries, by the acts of step R1's Rollback, and
-   write its `end` line. Beside a hold of another run it returns nothing:
-   the rollback that ends the last hold does.
-5. The entry makes no start. Step 3 of
+4. The unit goes to `{escalation_owner}`. Behind a written `hold` line the
+   entry then releases the unit's lock: the hold by itself bars each
+   start that a runbook or a guide gives, and a store restore that comes
+   meanwhile has to take the lock and write its own line. Where no `hold`
+   line was written, the lock alone bars such a start, so the entry keeps
+   it.
+5. Behind the decision, whoever puts the chosen file at the path takes a
+   released lock again first, and reads the holds and what was installed
+   meanwhile. The file is synced and read back. Only then does the entry
+   return the unit to the boot setting that the `hold` line carries, by
+   the acts of step R1's Rollback, and write its `end` line. Beside a
+   hold of another run it returns nothing: the rollback that ends the last
+   hold does.
+6. The entry makes no start. Step 3 of
    `docs/runbooks/failover/RB-control-plane.md` makes the one that is
    owed, by how the last run ended and what the table shows.
 
@@ -50,7 +58,7 @@ where one stands, and this hold is one of them. Read for this decision:
 - the Rollback of step R1 of `docs/runbooks/failover/RB-store-degraded.md`,
   which enables and starts nothing beside a hold of another run, and with
   it the way back of a zone taken out of service;
-- steps 5 and 11 of `docs/runbooks/failover/RB-activation.md`: the start
+- steps 4 and 11 of `docs/runbooks/failover/RB-activation.md`: the start
   behind a changed bound, the restart behind an install and the start
   behind a put-back;
 - `docs/agents/reconciler.md`: the first enable, the restart of an
@@ -59,9 +67,9 @@ where one stands, and this hold is one of them. Read for this decision:
 - "Editing the directory file" of `docs/runbooks/failover/README.md`: the
   start behind a first file with a wrong value.
 
-Two of them named no read of the holds in their own words ahead of this
-change and do now: the restart of an upgrade in the guide, and that start
-in the README.
+Three of them named no read of the holds in their own words ahead of this
+change and do now: the start behind a changed bound, the restart of an
+upgrade in the guide, and that start in the README.
 
 This supersedes one clause of the entry of 2026-12-24 under "Failover
 rollout" of [Decisions](../DECISIONS.md) that opens "The evaluator's
