@@ -226,7 +226,8 @@ impl ShardGeometry {
         self.base.checked_sub(1)
     }
 
-    /// Visible keys per base pair, `N / (14 * B)`; `None` when disabled.
+    /// The configured load per base pair, `N / (14 * B)` for the visible
+    /// limit `N`; `None` when disabled. It reads no count of the index.
     pub fn base_load(&self) -> Option<Ratio> {
         self.is_enabled().then(|| Ratio {
             numerator: self.visible,
@@ -234,7 +235,8 @@ impl ShardGeometry {
         })
     }
 
-    /// Visible keys per physical pair, `N / T`; `None` when disabled.
+    /// The configured load per physical pair, `N / T` for the visible limit
+    /// `N`; `None` when disabled. It reads no count of the index.
     pub fn physical_load(&self) -> Option<Ratio> {
         self.is_enabled().then_some(Ratio {
             numerator: self.visible,

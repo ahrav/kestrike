@@ -505,16 +505,20 @@ another header version than this inspector reads, as another build's format writ
 none of that record's bytes, so it shows no damage there and rules none out, and an inspector's --version \
 prints the version it reads behind family=RecordHeader";
 
-fn kind(key: &[u8; 32]) -> &'static str {
+/// The kind that the shape of `key` gives a record, and the words of its allocation word's high and low halves:
+/// `capture` and `unit` for a record of the kind `checkpoint-unit`, and `slot` and `incarnation` for every other. The
+/// shape shows no writer: the storage takes any 32 bytes as an object's key, so an object filled under a key of a
+/// checkpoint unit's shape reads as that kind, and its slot and incarnation print as `capture` and `unit`.
+fn kind(key: &[u8; 32]) -> (&'static str, &'static str, &'static str) {
     let shaped = key[8..12] != [0; 4] && key[12..].iter().all(|&byte| byte == 0);
     let named =
         |prefixes: &[[u8; 8]; 2]| shaped && prefixes.iter().any(|prefix| key.starts_with(prefix));
     if named(&checkpoint::KEY_PREFIXES) {
-        "checkpoint-unit"
+        ("checkpoint-unit", "capture", "unit")
     } else if named(&delta::KEY_PREFIXES) {
-        "delta-block"
+        ("delta-block", "slot", "incarnation")
     } else {
-        "object"
+        ("object", "slot", "incarnation")
     }
 }
 
@@ -616,13 +620,14 @@ impl std::fmt::Display for Finding {
             write!(f, " len {len}")?;
         }
         if let Some(identity) = self.identity {
-            write!(f, " kind {} key ", kind(&identity.key))?;
+            let (kind, high, low) = kind(&identity.key);
+            write!(f, " kind {kind} key ")?;
             for byte in identity.key {
                 write!(f, "{byte:02x}")?;
             }
             write!(
                 f,
-                " slot {} incarnation {} session {} version {}",
+                " {high} {} {low} {} session {} version {}",
                 identity.allocation >> 32,
                 identity.allocation & u64::from(u32::MAX),
                 identity.session,
