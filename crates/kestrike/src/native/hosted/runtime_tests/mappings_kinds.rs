@@ -3,7 +3,6 @@
 //! The cases make their states in a directory of their own or over the scripted host, and write each kind and each sentence out here, whole. They take a sample of the states a start refuses: the kinds' own text names the rest.
 
 use std::fs::Permissions;
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -22,20 +21,6 @@ const MARK: &str = "cell-unstopped";
 
 /// The sentence of a file that the read refuses as no regular file, as too long, as read short or as no UTF-8: one sentence for the four, so the kind alone tells a directory in the file's place from bytes that are no text.
 const NO_RECORD: &str = "the file is no regular file, is longer than a mappings file may be, was read short of its first length, or holds bytes that are no UTF-8";
-
-/// The value of `F_SETSIG` in Linux's `fcntl.h`.
-const F_SETSIG: libc::c_int = 10;
-
-/// Takes a read lease on `file`, which the case opened for reading alone. The kernel signals a break of the lease with `SIGURG`, which a process ignores by default, in the place of `SIGIO`, which would end it.
-fn lease(file: &std::fs::File) {
-    let fd = file.as_raw_fd();
-    // SAFETY: `file` keeps the descriptor open, and `F_SETSIG` takes an integer argument.
-    let set = unsafe { libc::fcntl(fd, F_SETSIG, libc::SIGURG) };
-    assert_eq!(set, 0, "F_SETSIG: {}", std::io::Error::last_os_error());
-    // SAFETY: `file` keeps the descriptor open, and `F_SETLEASE` takes an integer argument.
-    let leased = unsafe { libc::fcntl(fd, libc::F_SETLEASE, libc::F_RDLCK) };
-    assert_eq!(leased, 0, "F_SETLEASE: {}", std::io::Error::last_os_error());
-}
 
 /// The name of the row whose kind the control's plant changes.
 const EXCHANGED: &str = "an exchanged function";
@@ -362,25 +347,45 @@ fn states_the_start_refuses_ahead_of_its_claim_name_their_kinds() {
     let holder = OwnerLock::acquire(&bound.root).expect("the case's own directory");
     let second = std::fs::File::open(bound.root.join("bind.lock")).expect("the lock's file");
     let held = second.try_lock().expect_err("a second lock of a held file");
+    // The case's own try is refused as a lock that another open file holds, and by no other error: the sentence below is held to those words.
+    let contended = matches!(held, std::fs::TryLockError::WouldBlock);
+    assert!(contended, "premise: the second lock would block: {held:?}");
     let held = std::io::Error::from(held);
     let locked = refused(&entry);
     drop(holder);
     let sentence = format!("the lock of {:?}: {held}", bound.root);
     holds(&locked, MappingsKind::Lock, &sentence, "a held lock");
 
-    // A read lease of another open on the lock's file, with nobody at the lock: the kernel turns down an open of the file for writing that does not wait, the start's as the case's own. That is a step of the acquisition, ahead of its try of the lock, and no held lock.
+    // A read lease of another open on the lock's file, with nobody at the lock: the kernel turns down an open of the file for writing that does not wait, the start's as the case's own. That is a step of the acquisition, ahead of its try of the lock, and no held lock. The lease is asked by the helper the other cases of a lease ask by. Where the host grants none, this row alone fails, by its name, behind the rows below, which need no lease.
     let lock = bound.root.join("bind.lock");
     let leased = std::fs::File::open(&lock).expect("the lock's file");
-    lease(&leased);
-    let mut unwaited = std::fs::OpenOptions::new();
-    unwaited.write(true).custom_flags(libc::O_NONBLOCK);
-    let unopened = unwaited.open(&lock);
-    let unopened = unopened.expect_err("an open for writing of a file under a read lease");
-    let stepped = refused(&entry);
-    drop(leased);
-    let sentence = format!("the lock of {:?}: {unopened}", bound.root);
     let what = "a lock's file under a lease";
-    holds(&stepped, MappingsKind::LockStep, &sentence, what);
+    let probed = match crate::lease::granted(&leased, libc::F_RDLCK) {
+        Ok(true) => {
+            let mut unwaited = std::fs::OpenOptions::new();
+            unwaited.write(true).custom_flags(libc::O_NONBLOCK);
+            Ok((unwaited.open(&lock), refused(&entry)))
+        }
+        Ok(false) => Err("the host grants no read lease".to_owned()),
+        Err(unasked) => Err(format!("the read lease: {unasked}")),
+    };
+    // The lease goes back here, ahead of every judgment of what was read under it; a panic above gives it back as it unwinds, since the lease is the open file's.
+    drop(leased);
+    let ungranted = match probed {
+        Ok((unopened, stepped)) => {
+            let unopened = unopened.expect_err("an open for writing of a file under a read lease");
+            // The case's own open is turned down as one that would wait, and by no other error.
+            let unwaited = unopened.kind() == std::io::ErrorKind::WouldBlock;
+            assert!(
+                unwaited,
+                "premise: the open under a lease would block: {unopened}"
+            );
+            let sentence = format!("the lock of {:?}: {unopened}", bound.root);
+            holds(&stepped, MappingsKind::LockStep, &sentence, what);
+            None
+        }
+        Err(ungranted) => Some(ungranted),
+    };
 
     let controller = "the inventory records a storage controller, so it is an owner's: a client binds its network interface alone";
     let alone = Mappings {
@@ -404,6 +409,7 @@ fn states_the_start_refuses_ahead_of_its_claim_name_their_kinds() {
         0,
         "a refused start reaches no stage"
     );
+    assert_eq!(ungranted, None, "{what}: the row was not made");
 }
 
 /// A start from `bound`'s configuration on the public start's own path over `scene`'s stages, with `plant` as the defect planted on its polling thread, ahead of its function's claim, and `script` as what the case sets of the scripted host.
