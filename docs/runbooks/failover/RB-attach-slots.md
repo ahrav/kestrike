@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 63 |
+| Revision | 64 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -534,7 +534,8 @@ too, since it needs the entry ended with no pair.
 
 The loop marks an entry gone only after two settled listings omit its instance. While EC2 keeps listing the
 instance attached, or the listings fail, or, behind an owner's ended attach, the listing omits the instance of the
-named standby's live entry and that standby's host does not read lost, the entry stays `Ended`, that host reads
+named standby's live entry, or of another host whose live entry holds its enrolled pair, and the omitted host does
+not read lost, the entry stays `Ended`, that host reads
 `OwnEntry` for a new attach, and the ended entries count toward `MAX_EVENTS` (16).
 
 ### Step E1: Read EC2's view of the detach
