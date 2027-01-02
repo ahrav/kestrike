@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     AGREED, CLIENTS_MAX, Client, ClockSource, Config, ConfigError, DEVICE_REPORT_PERIOD_FLOOR_US,
-    FIELDS, FILE_BYTES, FileError, Key, admit, agreed, lines_of, mapped, read, user,
+    FIELDS, FILE_BYTES, FileError, Key, admit, agreed, lines_of, mapped, of_this_build, read, user,
 };
 use crate::bind::fixture::StandInOverflow;
 use crate::failover::attachments::InstanceId;
@@ -826,13 +826,23 @@ fn the_key_clock_takes_one_of_two_words_and_a_file_without_it_reads_the_fixture(
 
 /// A build without the lab cfg opens no file store, so it refuses the key `store_call_us` by its name, at 0 as well,
 /// and a file without the key loads with none. A loader that took the key here would let a file that a lab run wrote
-/// start under a build that keeps no such pace.
+/// start under a build that keeps no such pace. A lab build takes each pace up to the file's `store_deadline_us`,
+/// here 5,000, and refuses a value that is no number by the same name. Each row states both builds' results, and
+/// the build this case was compiled in picks its own (`of_this_build`).
 #[test]
 fn the_key_store_call_us_is_refused_by_name_outside_a_lab_build() {
-    for value in ["0", "5000", "", "x"] {
+    let refused = || Err(ConfigError::Value(Key::Field("store_call_us")));
+    for (value, lab) in [
+        ("0", Ok(0)),
+        ("5000", Ok(5000)),
+        ("5001", refused()),
+        ("", refused()),
+        ("x", refused()),
+    ] {
+        let loaded = parse(&and(&format!("store_call_us={value}")));
         assert_eq!(
-            parse(&and(&format!("store_call_us={value}"))),
-            Err(ConfigError::Value(Key::Field("store_call_us"))),
+            loaded.map(|loaded| loaded.store_call_us),
+            of_this_build(lab, refused()),
             "store_call_us={value}"
         );
     }
@@ -842,13 +852,21 @@ fn the_key_store_call_us_is_refused_by_name_outside_a_lab_build() {
 
 /// A build without the lab cfg reads no list for an owner, so it refuses the key `region` by its name, in the
 /// provider's form as in any other, and a file without the key loads with none. A loader that took the key here
-/// would let a file that names a provider start under a build that asks none.
+/// would let a file that names a provider start under a build that asks none. A lab build takes a region in the
+/// provider's form and refuses every other value by the same name. Each row states both builds' results, and the
+/// build this case was compiled in picks its own (`of_this_build`).
 #[test]
 fn the_key_region_is_refused_by_name_outside_a_lab_build() {
-    for value in ["eu-west-1", "", "EU"] {
+    let refused = || Err(ConfigError::Value(Key::Field("region")));
+    for (value, lab) in [
+        ("eu-west-1", Ok(Some("eu-west-1".to_owned()))),
+        ("", refused()),
+        ("EU", refused()),
+    ] {
+        let loaded = parse(&and(&format!("region={value}")));
         assert_eq!(
-            parse(&and(&format!("region={value}"))),
-            Err(ConfigError::Value(Key::Field("region"))),
+            loaded.map(|loaded| loaded.region),
+            of_this_build(lab, refused()),
             "region={value}"
         );
     }

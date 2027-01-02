@@ -33,9 +33,11 @@
 //!   its file store, at most the file's `store_deadline_us`. A file without the key gives none. A build without the
 //!   lab cfg opens no such store and refuses the key by its name.
 //! - PROVIDER-NAMED: the key `region` names the region of the provider whose list of the volume's attachments a
-//!   lab owner reads: 1 to 32 bytes of lowercase ASCII letters, digits and hyphens, the form in which the
-//!   provider's client takes a region, and no credential. A file without the key names no provider, and its
-//!   owner reads the configured listing ([`Config::listing`]). The loader holds the value to that form and
+//!   lab owner reads: 1 to 32 bytes of lowercase ASCII letters, digits and hyphens ([`endpoint_label`]), the
+//!   form in which the provider's client takes a region, and no credential. The client holds its region to the
+//!   same function, so the loader admits no region that the client refuses. A file without the key names no
+//!   provider, and its owner reads the configured listing (`Config::listing`, which a lab build alone
+//!   compiles). The loader holds the value to that form and
 //!   makes no call: the owner binary builds the client from it, and no other program of the tree reads it.
 //!   A build without the lab cfg reads no list for an owner and refuses the key by its name. A file that names a
 //!   region beside more than one owner is refused as `RegionOfRanges`: the owners of one device each hold a
@@ -400,11 +402,14 @@ pub struct Config {
     pub owners: u8,
     /// The region of the provider whose list of the volume's attachments a lab owner reads, from the optional
     /// key `region` (PROVIDER-NAMED); `None` for a file without the key, whose owner reads the configured
-    /// listing ([`Config::listing`]). The value names an endpoint and holds no credential.
+    /// listing (`Config::listing`, which a lab build alone compiles). The value names an endpoint and holds no
+    /// credential.
     pub region: Option<String>,
     /// The instance ID of the owner's own attachment record, which stands in for the listing a control plane
     /// gives for the volume where the file names no `region`. The loader does not compare it with the
-    /// assignment's instance: the listing's check does, where the listing is read. A run under a configured
+    /// assignment's instance: the listing's check does, where the listing is read, and under a `region`,
+    /// where no listing of the file is read, the owner binary's start does, ahead of its first write of the
+    /// failover store. A run under a configured
     /// listing is no evidence that a control plane reports the loss of an attachment.
     pub attachment: InstanceId,
 }
@@ -517,6 +522,15 @@ fn rate((key, value): Field<'_>) -> Result<Option<u64>, ConfigError> {
     stated.map(Some).ok_or(ConfigError::Value(Key::Field(key)))
 }
 
+/// Whether `text` is a label of a provider's endpoint host: 1 to 32 bytes of lowercase ASCII letters, digits
+/// and hyphens. It is the one rule of a region's form (PROVIDER-NAMED): the loader holds the key `region` to
+/// it, and the provider's client holds to it the region and the service name it builds its endpoint host
+/// from, so a region that one of the two takes is a region the other takes.
+pub fn endpoint_label(text: &str) -> bool {
+    let letters = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
+    (1..=32).contains(&text.len()) && text.bytes().all(letters)
+}
+
 /// The region an optional field names (PROVIDER-NAMED): `None` for an absent field, and `Value` for a value
 /// that is no region's name and for every value in a build without the lab cfg, which reads no list for an
 /// owner.
@@ -524,9 +538,7 @@ fn region((key, value): Field<'_>) -> Result<Option<String>, ConfigError> {
     let Some(value) = value else {
         return Ok(None);
     };
-    let letters = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
-    let named = (1..=32).contains(&value.len()) && value.bytes().all(letters);
-    (cfg!(kestrike_lab) && named)
+    (cfg!(kestrike_lab) && endpoint_label(value))
         .then(|| Some(value.to_owned()))
         .ok_or(ConfigError::Value(Key::Field(key)))
 }
@@ -908,6 +920,15 @@ impl ControlPlane for LabListing {
         }
         Ok(vec![self.attachment.as_str().to_owned()])
     }
+}
+
+/// The result a case expects of this build, of the two it states: `lab` in a build under the lab cfg and
+/// `ordinary` in every other. The choice is made here at compile time, in the file of the loader's own rule
+/// on the lab cfg, so a case of a key that a lab build alone takes states both builds' results and rests
+/// neither of them on what the loader returned.
+#[cfg(test)]
+pub(crate) fn of_this_build<T>(lab: T, ordinary: T) -> T {
+    if cfg!(kestrike_lab) { lab } else { ordinary }
 }
 
 #[cfg(test)]

@@ -1,8 +1,12 @@
 //! `Config::new` validates both labels it builds the endpoint host from,
 //! so the host stays under `amazonaws.com`, and bounds the service
-//! deadline by `MAX_DEADLINE`.
+//! deadline by `MAX_DEADLINE`. The rule of a label's form is the kernel
+//! crate's `endpoint_label`, the one the owner's configuration loader
+//! holds its key `region` to.
 
 use std::time::Duration;
+
+use kestrike::host::config::endpoint_label;
 
 /// One AWS service's signing name and per-call limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,12 +64,13 @@ pub struct Config {
 impl Config {
     /// `Config::new` builds the endpoint host `<service>.<region>.amazonaws.com`
     /// and returns `None` unless `service.name` and `region` are each 1 to
-    /// 32 bytes of lowercase ASCII letters, digits and hyphens,
+    /// 32 bytes of lowercase ASCII letters, digits and hyphens
+    /// (`endpoint_label`),
     /// `service.deadline` is nonzero and at most `MAX_DEADLINE`, and
     /// `service.body_cap` is nonzero.
     pub fn new(service: Service, region: &str) -> Option<Self> {
-        (is_label(service.name)
-            && is_label(region)
+        (endpoint_label(service.name)
+            && endpoint_label(region)
             && !service.deadline.is_zero()
             && service.deadline <= MAX_DEADLINE
             && service.body_cap > 0)
@@ -85,13 +90,6 @@ impl Config {
         self.host = host;
         self
     }
-}
-
-fn is_label(text: &str) -> bool {
-    (1..=32).contains(&text.len())
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
 #[cfg(test)]
