@@ -999,8 +999,8 @@ type FormerEnd = (Option<String>, String);
 
 /// `former_end` is what the end record of the start `last` states, and `None` where no end record of that start stands.
 /// The `Err` within is an end of another launch than the open record of that start states, with the words that name it.
-/// Each reader of an end takes it behind this one comparison, so none takes such an end for the start's own: an ordinal and
-/// a session can repeat in a restored directory.
+/// `mark` and `probe`, behind a preempt and behind a detach, take an end behind this one comparison, so neither takes such
+/// an end for the start's own: an ordinal and a session can repeat in a restored directory.
 ///
 /// Limit: an end that names no launch, as an owner of an earlier build leaves one, is taken by its ordinal alone.
 fn former_end(base: &Base, last: u64) -> Result<Option<Result<FormerEnd, String>>, String> {

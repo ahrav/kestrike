@@ -47,12 +47,14 @@ boundary record (`Seam::stating` in `cell/commands.rs`). Reason: a copy that
 changed between two readings gave a pass beside a report that contradicts it.
 
 The takeover's fence is asked for and read whichever way the second host opened,
-so a second host that opened cold is told by a finding and no longer as no
-result: as `check:3` where it missed no filled key of the former, and as
-`check:missed-fill`, or `check:6` beside an act that the former acknowledged
-behind the boundary, where it missed one that no rule excuses. That holds for
-the forms `foreign` and `refused` alone: a form that is
-added later is held to a warm open until its own change says otherwise.
+so behind a fence that shows the takeover a second host that opened cold is
+told by a finding and no longer as no result. Where it missed no filled key of
+the former that no rule excuses, the finding is `check:3`; where it missed one,
+it is `check:missed-fill`, or `check:6` beside an act that the former
+acknowledged behind the boundary. A finding of wrong bytes stands ahead of
+both, and a boundary of another start ahead of the second, as the guide's table
+orders them. That holds for the forms `foreign` and `refused` alone: a form
+that is added later is held to a warm open until its own change says otherwise.
 
 One limit stays: no record orders the end of the former's stream against the
 preempt. In the form `foreign` a stream that ended with one to four writes

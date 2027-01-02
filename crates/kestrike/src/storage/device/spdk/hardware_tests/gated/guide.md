@@ -715,12 +715,13 @@ names what is missing and the first
 command that did not succeed. It is exit 1 as well where the record does not read, does not hold beside the start's open,
 is of another start, states a played mark, states no pair of the former or states another pair than this host's as the
 successor's. A second host that opened cold gets exit 1 with no line too, behind its fence: the disk has published
-`cell-fence.<start>` by then, so `check` judges the cold open: as `check:3` where that host missed no filled key of the
-former, and by the row of a missed fill, `check:missed-fill` or `check:6`, where it missed one that no rule excuses.
+`cell-fence.<start>` by then, so `check` judges the cold open by the rows of its table: as `check:3` where that host
+missed no filled key of the former that no rule excuses, and by the row of a missed fill, `check:missed-fill` or
+`check:6`, where it missed one.
 Each of the three forms is named as one whose taking start may open cold: in `self` that is the restart, whose open the
 crash exercise's rules judge. A form that is added later is held to a warm open until its own change names it there:
-`successor` refuses a cold open of its taking start ahead of any ask, and `check` gives no result, whichever road its
-fence is read by. Where no such record stands it exits 2: the
+`successor` refuses a cold open of its taking start ahead of any ask, and `check` gives no pass where it judges that
+start's takeover, whichever road its fence is read by. Where no such record stands it exits 2: the
 former's host took nothing over. `overwrite` and `readback` run on the second host as they run behind a restart.
 
 A former that the preempt deposed ends by itself. Its stream ends with the first status that deposes it, its next Report
@@ -892,9 +893,9 @@ reading into the record, so a copy of the ledger that was taken ahead of it does
 the first, is `unanswered`, whatever a later look finds, and so is the record that stands while it asks. A boundary with
 no end on record has `probe` read the end record. Where an entry under that name is none of that start, names another
 launch than the start's open record or does not read, `probe` exits 1. Behind an ask it keeps the replies, states no end
-and states the reason as `former_end_refused`: two replies alone would pass the check of the second host, which sees the
-record and no exit, so `check` gives no result over a record with that member. Where `probe` asked nothing it leaves the
-record as `mark` wrote it.
+and, where that last publication comes through, states the reason as `former_end_refused`: two replies alone would pass
+the check of the second host, which sees the record and no exit, so `check` gives no pass over a record with that
+member. Where `probe` asked nothing and the end does not read, it leaves the record as `mark` wrote it.
 
 `cell-boundary.<start>` of these forms is one line of JSON:
 
@@ -952,7 +953,7 @@ report.
 | an extent of an `overwrite` or `readback` record failed | `check:overwrite` or `check:readback`, as in the form `self`, and no result where none failed and a command was never tried, or a whole read states no other byte and is not equal |
 | the boundary states `former_end_refused` | no result, with the reason that the record states: `probe` exited 1 behind the replies that it kept, and the former's end is not known |
 | the former gave fewer than two replies, and its silence decides nothing: the boundary states no end of it, one with no cause or one behind a requested stop; or its end is one of the two below, and it had left an ask of `probe` unanswered, had given one reply or still listened when `mark` looked | no result, with the case named. A stop ends any tenure, an owner that still runs can still answer, and the other three can befall a former that the preempt deposed a moment later |
-| the pending record does not read, contradicts itself, is one of another run or cycle or another one than `mark` read, is of a further stream of its tenure, states no whole listing, states another reading of the ledger than `pending`, or states no end; or its stream ended with no write out and no status that deposes | no result: nothing shows that the preempt met the stream. `mark` refuses a further stream, so the check meets one only beside a boundary that an older `mark` wrote. A record contradicts itself also where more than four writes met a status that deposes or have no terminal: the stream submits nothing behind the first such status |
+| the pending record does not read, contradicts itself, is one of another run or cycle or another one than `mark` read, is of a further stream of its tenure, states no whole listing, states another reading of the ledger than `pending`, or states no end; or its stream ended with no write out and no status that deposes | no result: nothing shows that the preempt met the stream. `mark` refuses a further stream, so a cycle that ran by its steps brings the check none: that word is for a boundary that an older `mark` wrote or that another hand laid. A record contradicts itself also where more than four writes met a status that deposes or have no terminal: the stream submits nothing behind the first such status |
 | the pending record names other extents than the `overwrite` and `readback` records | no result |
 | the former's ledger holds no fill inside `pending`, or the excused key missed | no result: no fill of the former is shown |
 | a pending record of the second host's own does not read, or states no store or no ledger | no result. That host need not have left one |
@@ -1020,11 +1021,11 @@ was on its way. A cycle of `not-shown` is not cited for one that was.
 
 **Whether the former's launch was compared.** Beside `at_preempt`, `RESULT` and the report's `takeover` hold
 `former_launch`, which is told and judges nothing too. `compared`: the carried pending record and the boundary each state
-a launch, and the check held the two to one another, so the start whose digest the boundary states is the one whose
-launch it states. `not-compared`: one of the two states no launch, as a disk or a `mark` of an earlier build leaves
-it. The boundary's launch is then held to the peer's open record alone, and an open record and an end record of another
-launch of that ordinal and session, laid beside the former's start record and pending record, are not told. The word is
-absent or null where the pending record does not read.
+a launch, and the check holds the two to one another. A pass then says that they are one, so that the start whose digest
+the boundary states is the one whose launch it states. `not-compared`: one of the two states no launch, as a disk or a
+`mark` of an earlier build leaves it. The boundary's launch is then held to the peer's open record alone, and an open
+record and an end record of another launch of that ordinal and session, laid beside the former's start record and
+pending record, are not told. The word is absent or null where the pending record does not read.
 
 A pass says this: behind the fence that the device granted, no acknowledgment of the former stands in the ledger, and an
 ask of the former got none. The order comes from the exercise's own steps and from the device's Reports: no time of the
@@ -4182,9 +4183,9 @@ the sibling that hold lasts to `stop`, so a sibling shows no later Publish.
   of the run's cycle runs on A. Once none does it exits 1 and says whose it is. The limit can come first. `handoff` then
   says it where its last listing of the units and its last read of the end come through ahead of the limit. Where neither
   record names a launch, `handoff` knows the end by its number alone. It knows A's launch by the open record that stands
-  at its first look, which it reads once, and holds that record to no other: no record of this cycle names a start
-  record beside a launch. So where an open record and an end record of one other launch stand at A's two names ahead of
-  that look, as a hand that restored both leaves them, the two agree, and `handoff` takes that end for A's.
+  at its first look, which it reads once, and holds that launch to no other record: no record of this cycle names a
+  start record beside a launch. So where an open record and an end record of one other launch stand at A's two names
+  ahead of that look, as a hand that restored both leaves them, the two agree, and `handoff` takes that end for A's.
 
   `left` proves what A left, and not that the command exited 0: its line can fail behind the record. So the caller copies
   the record and the store, and counts the cycle, only with that call's own `HANDOFF` line and its exit 0. A `handoff` that

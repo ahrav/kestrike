@@ -25,8 +25,9 @@ between two readings, or a form that does not exist yet.
   taken as before, and the word says that nothing was compared.
 - A boundary record of a preempt takes one optional member,
   `former_end_refused`: the reason for which `probe` stated no end behind
-  the replies that it kept. The check gives no result over a record that
-  holds it, and the reader refuses the member in every other record.
+  the replies that it kept. The check gives no pass over a record that
+  holds it: it withholds its verdict, and a finding still stands ahead.
+  The reader refuses the member in every other record.
   Reason: `probe` exits 1 where the entry at the end record's name is
   another launch's or does not read, and the record that it had published
   held two replies that pass the check of the second host, which sees the
@@ -35,8 +36,9 @@ between two readings, or a form that does not exist yet.
   launch than the start's open record, as it states none for an end of
   another start. Reason: it read the cause and dropped the launch, so the
   lost device of another launch passed a former that fell silent. One
-  function now compares the launch for each reader of an end.
-- The check gives no result over a pending record of a further stream of
+  function now compares the launch for `mark` and for `probe` on both of
+  its roads.
+- The check gives no pass over a pending record of a further stream of
   its tenure. Reason: `mark` refuses such a stream, since the second host's
   start waited on the first one's answer, and a boundary that an older
   `mark` wrote can still name one.
