@@ -65,7 +65,10 @@ pub(super) fn findings(
                 ),
                 Cell::from(cut(&summary.profiles, 2)),
                 Cell::from(cut(&summary.runs, 3)),
-                Cell::from(format!("{}/{}", group.unresolved, group.findings.len())),
+                Cell::from(cut(
+                    &format!("{}/{}", group.unresolved, group.findings.len()),
+                    4,
+                )),
             ];
             if wide {
                 cells.push(

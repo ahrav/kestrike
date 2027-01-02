@@ -29,7 +29,7 @@ pub(super) fn selection(app: &App, t: &Theme) -> Style {
 /// `parts` always, cut to fit, then each later part that still fits, in
 /// order. A part that says rows are hidden therefore goes first.
 pub(super) fn title(parts: impl IntoIterator<Item = String>, columns: u16) -> String {
-    let room = usize::from(columns.saturating_sub(4));
+    let room = title_room(columns);
     let mut title = String::new();
     for part in parts {
         if title.is_empty() {
@@ -42,6 +42,11 @@ pub(super) fn title(parts: impl IntoIterator<Item = String>, columns: u16) -> St
         }
     }
     format!(" {} ", fit([title], room))
+}
+
+/// The columns that the parts of a [`title`] share in a block `columns` wide.
+pub(super) fn title_room(columns: u16) -> usize {
+    usize::from(columns.saturating_sub(4))
 }
 
 pub(super) fn table_rows(area: Rect, header: u16) -> usize {

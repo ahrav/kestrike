@@ -7,7 +7,8 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Cell, Paragraph, Row, Table, TableState, Wrap};
 
 use super::panes::{
-    SELECTED, SELECTED_WIDTH, bound, fill, paths_title, selection, table_rows, title, window_note,
+    SELECTED, SELECTED_WIDTH, bound, fill, paths_title, selection, table_rows, title, title_room,
+    window_note,
 };
 use crate::outcome::Outcome;
 use crate::signals::{Severity, Signal, duration};
@@ -216,18 +217,26 @@ pub(super) fn jobs(
         })))
     });
     let mut state = TableState::default().with_selected(Some(app.selected() - start));
-    let mut parts = vec![match window_note(start, end, app.listed.len()) {
+    let mut count = match window_note(start, end, app.listed.len()) {
         Some(note) => format!(
             "{} of {} jobs, {note}",
             app.listed.len(),
             snapshot.jobs.len()
         ),
         None => format!("{} of {} jobs", app.listed.len(), snapshot.jobs.len()),
-    }];
-    parts.push(match &app.focus {
-        Some(focus) => format!("focus {}", clip(&focus.label, 41)),
+    };
+    let listing = match &app.focus {
+        Some(focus) => {
+            // A part that does not fit is left out whole, so the count leaves
+            // room for a focus and its label takes what is left.
+            let room = title_room(table.width);
+            count = clip(&count, room.saturating_sub(width(" · focus …")));
+            let room = room.saturating_sub(width(&count) + width(" · focus "));
+            format!("focus {}", clip(&focus.label, room.min(41)))
+        }
         None => format!("filter {}", app.filter.name()),
-    });
+    };
+    let mut parts = vec![count, listing];
     let search = app.search(Tab::Jobs);
     if !search.is_empty() {
         parts.push(format!("search \"{search}\""));

@@ -866,6 +866,76 @@ fn the_jobs_title_counts_a_focused_signals_jobs_after_a_poll_adds_one() {
     );
 }
 
+/// A group of `p` is opened, and the next snapshot adds a finding of a profile
+/// with a long name. At 60 columns the title has 56: 11 for the count, 3 for
+/// the separator, 6 for the word and 36 for the label, its mark included. Where
+/// a million jobs are listed the count takes 49, and both the count and the
+/// label are cut. Rejects a title that drops the focus where its label or the
+/// count is long, and a cut with no mark.
+#[test]
+fn the_jobs_title_keeps_the_focus_and_cuts_its_label_to_the_room() {
+    let (near, far) = ("p", "q-with-a-long-profile-name-for-the-test");
+    let group = |members: usize, profiles: &[&str]| {
+        let ids: Vec<String> = (1..=members).map(|n| format!("{n:064x}-0001")).collect();
+        json!([{"kind": "violation", "identity": "02aa", "findings": ids, "profiles": profiles,
+                "runs": [0], "unresolved": 1}])
+    };
+    let jobs = [
+        job(1, near, "violation"),
+        job(2, far, "violation"),
+        job(3, "r", "pass"),
+    ];
+    let mut app = app(jobs.to_vec(), json!({"failure_groups": group(1, &[near])}));
+    app.tab = Tab::Findings;
+    key(&mut app, KeyCode::Enter.into());
+    let title = |app: &App, width: u16| {
+        let shown = screen(app, width, MIN_HEIGHT);
+        let line = shown.lines().find(|line| line.contains(" jobs"));
+        line.expect("Jobs has a title").to_owned()
+    };
+    let before = title(&app, MIN_WIDTH);
+    assert!(
+        before.contains(" 1 of 3 jobs · focus violation in p "),
+        "{before}"
+    );
+    let grown = json!({"jobs": jobs, "failure_groups": group(2, &[near, far])});
+    app.feed(parsed(grown), Duration::ZERO);
+    for (width, wanted) in [
+        (
+            MIN_WIDTH,
+            " 2 of 3 jobs · focus violation in p,q-with-a-long-profil… ",
+        ),
+        (
+            80,
+            " 2 of 3 jobs · focus violation in p,q-with-a-long-profile-nam… ",
+        ),
+    ] {
+        let after = title(&app, width);
+        assert!(after.contains(wanted), "{width} lacks {wanted:?}: {after}");
+    }
+    app.listed = vec![0; 1_000_000];
+    app.selections[Tab::Jobs.index()] = 999_999;
+    let full = title(&app, MIN_WIDTH);
+    assert!(full.contains("-1000000 of 100… · focus … "), "{full}");
+}
+
+/// A group of 120 findings has 12 open, which is one column more than its cell
+/// holds at each width. Rejects `12/12`, which reads as a whole group open.
+#[test]
+fn a_count_of_open_findings_that_is_cut_has_its_mark() {
+    let ids: Vec<String> = (1..=120).map(|n| format!("a-{n:04}")).collect();
+    let group = json!({"kind": "violation", "identity": "02aa", "cause": "c", "findings": ids,
+                       "profiles": ["get"], "runs": [7], "unresolved": 12});
+    let mut app = app(Vec::new(), json!({"failure_groups": [group]}));
+    app.tab = Tab::Findings;
+    for width in [MIN_WIDTH, 80, 200] {
+        let shown = screen(&app, width, 40);
+        let row = shown.lines().find(|line| line.contains("▌ violation"));
+        let row = row.expect("the group has a row");
+        assert!(row.contains(" 12/1…"), "{width}: {row}");
+    }
+}
+
 #[test]
 fn jobs_columns_appear_as_the_table_widens() {
     let mut app = app(vec![job(0, "get", "violation")], json!({}));
