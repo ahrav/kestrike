@@ -20,7 +20,7 @@ use super::super::io2::tenure_tests::Dir;
 use super::conversion::{Table, table_admitted, under_targets};
 use super::driver::{characterized, reported};
 use super::left::adopting;
-use super::stand_in::{LINES, OUTPUT, Ran, StandIn, tagged_lines};
+use super::stand_in::{LINES, NODE, OUTPUT, Ran, StandIn, tagged_lines};
 use super::sums::Sums;
 
 /// Two ids of one time, and a rate.
@@ -174,6 +174,35 @@ fn a_run_that_did_not_hold_prints_no_line_and_keeps_its_mark_where_a_fio_can_wri
         let kept = (!proven).then_some(BOOT);
         assert_eq!(ran.kept.as_deref(), kept, "{cut}: the mark");
         assert_eq!(record["unstopped"].is_string(), !proven, "{cut}");
+    }
+}
+
+/// The driver looks at the node's name once more behind `fio-run`. Where that look shows another number, or finds no node of the volume, the run prints no line and exits 1, no judge starts, and the cut says that the writes may have reached another device. The writer has ended at each, so the mark leaves.
+#[test]
+fn a_node_that_fails_its_look_behind_the_writing_ends_the_run_with_no_line() {
+    let [other, gone]: [fn() -> Result<u64, String>; 2] =
+        [|| Ok(NODE + 1), || Err("no node of the volume".to_owned())];
+    for (node, cut) in [
+        (
+            other,
+            "the node at the device's name shows another device number behind fio-run, so the writes may have reached another device",
+        ),
+        (
+            gone,
+            "no node of the volume, behind fio-run, so the writes may have reached another device",
+        ),
+    ] {
+        let ran = StandIn {
+            node,
+            ..StandIn::WHOLE
+        }
+        .ran(TABLE);
+        let record = record(&ran);
+        assert!(tagged_lines(&ran.printed, "MEASURE").is_empty(), "{cut}");
+        assert!(tagged_lines(&ran.printed, "RESULT").is_empty(), "{cut}");
+        assert_eq!((ran.exit, ran.words.len()), (1, 1), "{cut}");
+        assert_eq!((ran.proven, ran.kept), (true, None), "{cut}");
+        assert_eq!(record["cut"], cut);
     }
 }
 

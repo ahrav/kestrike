@@ -218,12 +218,13 @@ impl Raw<'_> {
         match (self.node)() {
             Ok(rdev) if rdev == self.rdev => {}
             Ok(_) => {
-                let other =
-                    "the node at the device's name shows another device number behind fio-run";
+                let other = "the node at the device's name shows another device number behind fio-run, so the writes may have reached another device";
                 return Err(Stopped::behind_exit_0(other.to_owned()));
             }
             Err(refused) => {
-                let behind = format!("{refused}, behind fio-run");
+                let behind = format!(
+                    "{refused}, behind fio-run, so the writes may have reached another device"
+                );
                 return Err(Stopped::behind_exit_0(behind));
             }
         }

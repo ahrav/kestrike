@@ -30,7 +30,7 @@ const P90: &str =
 const CLASSES: [(u64, u64); 4] = [(8192, 1), (15_743, 1), (241_011, 1), (8076, 1)];
 
 /// The device number of the volume's node.
-const NODE: u64 = 66_305;
+pub(super) const NODE: u64 = 66_305;
 
 /// The device's word in the stand-in's receipt and in the file name of its arguments: the name of a descriptor, as a `fio-run` that holds its device hands fio one. The stand-in opens no device, so the name leads to none.
 const WORD: &str = "/proc/self/fd/0/3";
@@ -46,6 +46,8 @@ pub(in super::super) struct StandIn {
     pub(super) late: &'static str,
     /// The driver's wait for what `fio-run` left. A process that has other children hands in none that waits.
     pub(super) childless: fn(Clock<'_>) -> Result<(), String>,
+    /// The driver's look at the node's name behind `fio-run`.
+    pub(super) node: fn() -> Result<u64, String>,
 }
 
 /// What a run over the stand-in left.
@@ -73,6 +75,7 @@ impl StandIn {
         device: "block",
         late: ":",
         childless: |_| Ok(()),
+        node: || Ok(NODE),
     };
 
     /// The stand-in's text, a shell script that takes the tools' words. `fio-run` ends with exit 9 where a name it is to write is not one of a run's own in the state directory, so no other word of a run is opened for writing. It keeps a copy of the run's mark, and writes the job text, the recorded output and a receipt of what it was handed and of [`WORD`], in the form of the tool's own. The tools' judge takes no such receipt with that output: among other things, the job text is not the one that the workload derives, and the recorded output names `/dev/made` where the receipt names [`WORD`] and states another workload's digest in its jobs. The stand-in's `fio` makes none of those checks: it ends with exit 9 where its output is not the recorded one or its receipt is not the one `fio-run` wrote, and prints the recorded lines with their changed 90th percentile otherwise. A step of the script that fails ends it with exit 9 as well.
@@ -169,7 +172,7 @@ esac
             fio: &dir.path().join("fio"),
             fio_sha256: &sha256_of(b""),
             rdev: NODE,
-            node: &|| Ok(NODE),
+            node: &self.node,
             childless: &self.childless,
             boot: BOOT,
             workload: &Pinned::of(&workload).expect("a sealed copy"),

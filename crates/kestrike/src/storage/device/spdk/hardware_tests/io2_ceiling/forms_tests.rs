@@ -44,7 +44,7 @@ const CALLS: [(&str, &str); 13] = [
 ];
 
 /// The places where the copy departs from the kind's driver to cure a fault of it, each with the kind's text and the text here. The kind's driver keeps them while its files are sealed.
-const CURED: [(&str, &str); 26] = [
+const CURED: [(&str, &str); 28] = [
     // The run starts fio's program and the tools as root by their paths and writes in the state directory, so no other account may put another entry there.
     (
         "settled(&inputs.state, 0)?;",
@@ -98,6 +98,15 @@ const CURED: [(&str, &str); 26] = [
     (
         "held(&mut *clock).map_err(Stopped::behind_exit_0)?; match (self.node)()",
         "(self.childless)((&mut *clock, limit_us)).map_err(|why| { let writer = Writer::Exited; Stopped { why, writer } })?; held(&mut *clock).map_err(Stopped::behind_exit_0)?; match (self.node)()",
+    ),
+    // A look at the node's name that fails behind the writing says what may have been written.
+    (
+        r#"let other = "the node at the device's name shows another device number behind fio-run";"#,
+        r#"let other = "the node at the device's name shows another device number behind fio-run, so the writes may have reached another device";"#,
+    ),
+    (
+        r#"format!("{refused}, behind fio-run")"#,
+        r#"format!("{refused}, behind fio-run, so the writes may have reached another device")"#,
     ),
     // A print that standard output does not take holds no write of the mark, and holds the locks for no longer than its bound, and one that ends behind that bound is dated so by its own thread.
     (
