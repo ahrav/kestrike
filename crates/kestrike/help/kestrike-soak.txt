@@ -739,7 +739,10 @@ Exit status, each with what stands behind it:
      failed, and `kestrike-soak: remedy:` with the one act the failure
      asks for. Where a failure of the close replaced an earlier one whose
      act was a rerun, a line `kestrike-soak: replaced:` ahead of the three
-     names the earlier one. The act is one of three: the run proves nothing and runs
+     names the earlier one. On a shared reach a run that sent no unregister
+     and whose act is to run again prints a line `kestrike-soak: left on the
+     volume:` ahead of the three: the steps that the line names come ahead
+     of that further run. The act is one of three: the run proves nothing and runs
      again, once this process has exited and with a receipt path of its
      own; a named step comes first; or the receipt, a partial receipt
      beside it and the volume stay as they stand until someone has read
@@ -931,7 +934,8 @@ restart the host ahead of any other use of it.
 Outside the answer to --version or -V, the program writes each
 `kestrike-soak:` line to standard error within a bound of 30 seconds, and
 the line of the inputs in force within one second. The soak run's `soak:`
-notices and its line `owner serving until` have one second as well, and so
+notices, its line `owner serving until` and its line `left on the volume:`
+have one second as well, and so
 does the native log of the environment's start, which the run writes in one
 piece behind that start. A bound
 ends the program's wait for a write, and the run goes on. The write itself

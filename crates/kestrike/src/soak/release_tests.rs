@@ -3,11 +3,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use super::bound::{
-    Begun, BoundConfig, SMOKE_BOUND, SPDK, arena_with, drive, guarded, soak_status,
+    Begun, BoundConfig, COMPLAINED, SMOKE_BOUND, SPDK, arena_with, drive, guarded, soak_status,
 };
 use super::bound_tests::marked_tests::{HELD_ACT, Place};
 use super::release::{Releasing, released};
-use super::{AT_FLUSH, FillCause, SERVED, SMOKE, SoakFailure};
+use super::{AT_FLUSH, FillCause, ReceiptError, SERVED, SMOKE, SoakFailure};
 use crate::bind::{DeviceKind, HeldStart};
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Pair, Registrant};
@@ -473,29 +473,58 @@ fn a_run_that_failed_was_signalled_or_lost_its_last_write_sends_no_command() {
         key: 3,
         cause: FillCause::Write,
     };
+    let receipt = |withdrawn| SoakFailure::Receipt {
+        error: ReceiptError::of(&std::io::Error::from_raw_os_error(libc::ENOSPC)),
+        withdrawn,
+    };
+    let withdrawn = Some(crate::soak_tests::another_holder());
+    let (returned, stopped) = (Quiesced::AllReturned, Quiesced::DeviceStopped);
+    // The last column: whether the run says what it leaves, which it does on a shared reach where its act is a rerun.
     let ends = [
         (
-            "scripted:soak-release-fault",
+            "fault",
             SoakFailure::NeverServing,
-            Quiesced::AllReturned,
+            returned,
+            patient(),
+            true,
         ),
         (
-            "scripted:soak-release-signal",
+            "signal",
             SoakFailure::Interrupted,
-            Quiesced::AllReturned,
+            returned,
+            patient(),
+            true,
         ),
         (
-            "scripted:soak-release-write",
-            unwritten,
-            Quiesced::DeviceStopped,
+            "ledger",
+            SoakFailure::Inconclusive,
+            stopped,
+            patient(),
+            true,
         ),
+        ("receipt", receipt(None), returned, patient(), true),
+        ("withdrawn", receipt(withdrawn), returned, patient(), false),
+        ("write", unwritten, stopped, patient(), false),
+        ("one-host", SoakFailure::Interrupted, returned, None, false),
     ];
-    for (address, failure, proof) in ends {
+    for (name, failure, proof, limits, told) in ends {
+        let address: &'static str = format!("scripted:soak-release-{name}").leak();
+        COMPLAINED.set(Some(Vec::new()));
         let ran = ran(Case {
             failure: Some(failure),
             proof,
+            limits,
             ..clean(address)
         });
+        let host: String = (ran.own.exhid.bytes().iter())
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let left = format!(
+            "kestrike-soak: left on the volume: this run sent no unregister, so a registration that it made stands and may hold a reservation. The steps of RB-bind-volume, \"What the run leaves on the volume\", come ahead of a further run and ahead of giving the volume away. The run registers as host ID {host} under key {:#018x}",
+            ran.own.key.encode()
+        );
+        let said = COMPLAINED.take().unwrap();
+        assert_eq!(said, Vec::from_iter(told.then_some(left)), "{address}");
         assert_eq!(ran.outcome, Ok(Some(failure)), "{address}");
         assert_eq!(ran.sent, [], "{address}");
         assert_eq!(ran.rows, [(ran.own, true)], "{address}");

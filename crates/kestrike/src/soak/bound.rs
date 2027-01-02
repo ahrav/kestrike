@@ -418,12 +418,16 @@ pub(super) fn announced(serving: Serving, run: Duration) -> Serving {
 
 #[cfg(test)]
 thread_local! {
-    /// When `COMPLAINED` is `Some`, `complain` records its formatted argument in the calling thread's list before
-    /// attempting the stderr write.
+    /// When `COMPLAINED` is `Some`, [`complain`] and [`startup_notice`] record their formatted argument in the
+    /// calling thread's list before attempting the stderr write.
     pub(super) static COMPLAINED: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
 }
 
 pub fn complain(line: impl std::fmt::Display) {
+    told(&line, SMOKE.patience);
+}
+
+fn told(line: &dyn std::fmt::Display, patience: Duration) {
     use std::os::fd::AsFd;
     #[cfg(test)]
     COMPLAINED.with_borrow_mut(|lines| {
@@ -431,7 +435,7 @@ pub fn complain(line: impl std::fmt::Display) {
             .iter_mut()
             .for_each(|lines| lines.push(line.to_string()))
     });
-    let _ = said(std::io::stderr().as_fd(), &line, SMOKE.patience);
+    let _ = said(std::io::stderr().as_fd(), line, patience);
 }
 
 /// `Complaint` tracks a threaded write to standard error and the deadline for waiting on its result.
@@ -459,8 +463,7 @@ impl Complaint {
 const STARTUP_PATIENCE: Duration = Duration::from_secs(1);
 
 pub fn startup_notice(line: impl std::fmt::Display) {
-    use std::os::fd::AsFd;
-    let _ = said(std::io::stderr().as_fd(), &line, STARTUP_PATIENCE);
+    told(&line, STARTUP_PATIENCE);
 }
 
 /// On success or error, `started` attempts to write any nonempty native log to standard error. The write

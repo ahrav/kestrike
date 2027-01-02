@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use spdk_sys::spdk_nvme_reservation_type_SPDK_NVME_RESERVE_EXCLUSIVE_ACCESS_ALL_REGS as LAST_TYPE;
 
 use super::SoakFailure;
-use super::bound::{park_act, parks_behind};
+use super::bound::{park_act, parks_behind, startup_notice};
 use crate::failover::evidence::Pair;
 use crate::storage::device::connect::hold;
 use crate::storage::{
@@ -181,11 +181,25 @@ enum Kept {
     Unshown(String),
 }
 
+/// `host ID <32 digits> under key <0x and 16 digits>`, the form in which each line of the soak names its own pair.
+fn named(own: Pair) -> String {
+    let host: String = (own.exhid.bytes().iter())
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("host ID {host} under key {:#018x}", own.key.encode())
+}
+
+/// The line of a run on a shared reach whose failure asks for a rerun. The run sent no unregister, and it can have
+/// ended ahead of its Register, so the line states no registration as made.
+fn left(own: Pair) -> String {
+    format!(
+        "kestrike-soak: left on the volume: this run sent no unregister, so a registration that it made stands and may hold a reservation. The steps of RB-bind-volume, \"What the run leaves on the volume\", come ahead of a further run and ahead of giving the volume away. The run registers as {}",
+        named(own)
+    )
+}
+
 impl Kept {
     fn line(&self, own: Pair) -> String {
-        let host: String = (own.exhid.bytes().iter())
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
         let (head, why) = match self {
             Self::Unsent(why) => ("the run sent no unregister", why),
             Self::Unshown(why) => (
@@ -194,8 +208,8 @@ impl Kept {
             ),
         };
         format!(
-            "release: {head}: {why}. The run registered as host ID {host} under key {:#018x}; RB-bind-volume, \"What the run leaves on the volume\", states the steps",
-            own.key.encode()
+            "release: {head}: {why}. The run registered as {}; RB-bind-volume, \"What the run leaves on the volume\", states the steps",
+            named(own)
         )
     }
 }
@@ -314,9 +328,16 @@ pub(super) fn released<'l, N: Native, P: Platform>(
     depth: u16,
     patience: Duration,
 ) -> (Result<Option<SoakFailure>, String>, SpdkDisk<'l, N>) {
-    let (Some(limits), Some(own), None) = (disk.reservation_limits(), disk.pair(), failure) else {
+    let (Some(limits), Some(own)) = (disk.reservation_limits(), disk.pair()) else {
         return (Ok(failure), disk);
     };
+    if let Some(failure) = failure {
+        if failure.reruns() {
+            // The controller still runs, so the line has the short bound: no reader that stopped holds the stop back.
+            startup_notice(left(own));
+        }
+        return (Ok(Some(failure)), disk);
+    }
     if proof != Quiesced::AllReturned {
         let stopped = "the run's close stopped the controller with a command outstanding";
         return (Err(Kept::Unsent(stopped.to_owned()).line(own)), disk);
