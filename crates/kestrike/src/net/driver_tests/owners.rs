@@ -2415,7 +2415,7 @@ fn purge_of(version: u64) -> Request {
 
 /// A service that only purges reaches the owner that serves behind the slot's second move. Behind [`the_slot_moves`] endpoint 1's owner stops, endpoint 0's owner acknowledges one purge and stops for good, and endpoint 1's address serves again under a third tenure. The service then submits purges one behind the other, each with a deadline of 50,000 microseconds, until one is acknowledged, 40 at the most. With `get`, one get goes ahead of them.
 ///
-/// The first acknowledged purge comes from endpoint 1 under the third tenure, and at most one purge goes ahead of it. Worked by hand from the fixtures' client, for the run with no get: no question left before, so the first purge's question is due 9 ms behind its admission and no question interval holds it back. That question takes endpoint 1 down for one opening time of 25 ms, so its session is opened 34 ms behind the admission, and the next question, 24 ms behind the first, finds the record down. The link drops nothing, so the handshake ends inside one bootstrap resend of 5 ms. The route moves at 39 ms at the latest, inside the first purge's 50 ms. A driver that shows endpoint 1 nothing leaves all 40 at the owner that stopped, and one that counts an expired purge as silence opens the session behind the first deadline, with two purges ahead.
+/// The first acknowledged purge comes from endpoint 1 under the third tenure, and at most one purge goes ahead of it. Worked by hand from the fixtures' client, for the run with no get: no question left before, so the first purge's question is due 9 ms behind its admission and no question interval holds it back. That question gives endpoint 1's record a deadline one opening time of 25 ms later, so its session is opened 34 ms behind the admission, and the next question, 24 ms behind the first, leaves it that earlier deadline. The link drops nothing, so the handshake ends inside one bootstrap resend of 5 ms. The route moves at 39 ms at the latest, inside the first purge's 50 ms. A driver that shows endpoint 1 nothing leaves all 40 at the owner that stopped, and one that counts an expired purge as silence opens the session behind the first deadline, with two purges ahead.
 fn a_purge_reaches_the_successor_behind_a_second_move(get: bool) {
     owners(0x6E1B, &a_pair_and_one()[..1], 2, 3, |mut scene| {
         the_slot_moves(&mut scene);
@@ -2473,7 +2473,7 @@ fn negative_control_with_no_question_no_purge_reaches_the_successor_behind_a_sec
 
 /// A standby beside a live owner whose page write is slow is opened by the questions alone. Behind [`the_slot_moves`] both owners stand, and endpoint 0's owner answers each question with a HOLDER of its standing tenure and writes no coverage page for 200 ms. Four purges of four keys are submitted 6 ms apart and wait there.
 ///
-/// Worked by hand: the questions leave 9 ms behind the first purge and each 24 ms from there, eight in 200 ms. One that finds endpoint 1's record up takes it down for 25 ms, which passes the next question, and the deposed owner's READY brings it up again ahead of the one behind that. So the questions at 9, 57, 105 and 153 ms open it, each 25 ms later, and the HELLO leaves one round behind the opening: four openings, 48 ms apart. Endpoint 0 keeps its one session, and each purge leaves in one INVALIDATE and is acknowledged at the page write. Nothing waits from there, and no session is opened. Four showings of the one endpoint, one on each purge's own schedule, open it every 30 ms.
+/// Worked by hand: the questions leave 9 ms behind the first purge and each 24 ms from there, eight in 200 ms. One that finds endpoint 1's record up with no deadline sets it one 25 ms later, which passes the next question, and the deposed owner's READY brings the record up with none ahead of the one behind that. So the questions at 9, 57, 105 and 153 ms open it, each 25 ms later, and the HELLO leaves one round behind the opening: four openings, 48 ms apart. Endpoint 0 keeps its one session, and each purge leaves in one INVALIDATE and is acknowledged at the page write. Nothing waits from there, and no session is opened. Four showings of the one endpoint, one on each purge's own schedule, open it every 30 ms.
 fn the_standby_beside_a_slow_page_write() {
     owners(0x6E1C, &one_slot(&[0, 1]), 2, 2, |mut scene| {
         the_slot_moves(&mut scene);
@@ -2534,8 +2534,11 @@ fn negative_control_a_showing_for_each_purge_that_waits_opens_the_standby_more_o
 
 /// A purge's question puts off no opening that a standby's silence deadline brings sooner. The silence floor is 150 ms here. Endpoint 1's owner serves under the first tenure and then takes no turn more. A get is admitted there, draws no datagram and ends at its deadline of 20 ms, so endpoint 1's record reads up with an opening due 150 ms behind the get's admission, which every time here counts from. Endpoint 0's owner then takes the slot under the second tenure and writes no coverage page, and a purge is admitted there at `purged_us`.
 ///
-/// The purge's question is due 9 ms behind its admission and takes endpoint 1's record down with its next opening at `opens_us`, where the due tick then opens it; the HELLO leaves one round later. Worked by hand: a purge at 140 ms asks at 149 ms, and one opening time of 25 ms behind that is 174 ms, so the deadline of 150 ms comes first. A purge at 100 ms asks at 109 ms, and the question's own opening at 134 ms comes ahead of the deadline.
-fn a_purge_beside_a_silence_deadline(purged_us: u64, opens_us: u64) {
+/// The purge's question is due 9 ms behind its admission and leaves endpoint 1's record up with its deadline at `opens_us`, where the due tick then opens it; the HELLO leaves one round later. Worked by hand: a purge at 140 ms asks at 149 ms, and one opening time of 25 ms behind that is 174 ms, so the deadline of 150 ms comes first. A purge at 100 ms asks at 109 ms, and the question's own deadline at 134 ms comes ahead of the get's.
+///
+/// Where `moves`, another client that shares the route table takes the slot above both endpoints between the question's two reads of the route, and the purge's deadline comes one round behind the question, so it ends `Expired` ahead of the end of its session. Neither endpoint's record leaves up by the question. A question that takes the asking endpoint's record down there begins a standby recovery, which opens endpoint 1 one opening time behind the question.
+fn a_purge_beside_a_silence_deadline(purged_us: u64, opens_us: u64, moves: bool) {
+    let _act = moves.then(|| plant(Plant::RouteMovesInTheQuestion));
     let policy = SessionPolicy {
         silence_floor_us: 150_000,
         ..POLICY
@@ -2565,14 +2568,28 @@ fn a_purge_beside_a_silence_deadline(purged_us: u64, opens_us: u64) {
             "premise: the route has left the standby, whose record holds the get's silence deadline"
         );
         let asked = scene.driver.questions();
-        let purge = scene.submit(key(102), purge_of(1), &[], 400_000);
+        let wait_us = if moves { 9_000 + ROUND_US } else { 400_000 };
+        let purge = scene.submit(key(102), purge_of(1), &[], wait_us);
         while scene.now() <= began_us + purged_us + 9_000 {
             scene.round();
         }
         assert_eq!(
-            (scene.driver.questions() - asked, down(&scene, 1)),
-            (1, Some(began_us + opens_us)),
-            "the standby's next opening in the turn of the question"
+            (
+                scene.driver.questions() - asked,
+                scene.driver.record_of(1).standing
+            ),
+            (
+                1,
+                Standing::Up {
+                    silence_us: Some(began_us + opens_us)
+                }
+            ),
+            "the standby's deadline in the turn of the question"
+        );
+        assert_eq!(
+            (scene.driver.record_of(0).up(), bound(&scene)),
+            (true, Some(if moves { 3 } else { 2 })),
+            "the asking endpoint's record and the route in the turn of the question"
         );
         let hellos = scene.cells[1].hellos.len();
         while scene.now() <= began_us + opens_us {
@@ -2585,20 +2602,208 @@ fn a_purge_beside_a_silence_deadline(purged_us: u64, opens_us: u64) {
             },
             "the standby's opening at its time"
         );
+        assert_eq!(
+            scene.cells[1].hellos.len(),
+            hellos,
+            "a HELLO left toward the standby in the turn of its opening"
+        );
         scene.round();
         assert_eq!(
             scene.cells[1].hellos.len(),
             hellos + 1,
             "the HELLO toward the standby, one round behind its opening"
         );
-        assert!(matches!(scene.driver.take(purge), Taken::Pending));
+        match scene.driver.take(purge) {
+            Taken::Done(ended) => assert_eq!((ended.outcome, moves), (Outcome::Expired, true)),
+            pending => assert_eq!((pending, moves), (Taken::Pending, false)),
+        }
     });
 }
 
 #[test]
 fn a_purges_question_puts_off_no_opening_that_a_standbys_silence_deadline_brings_sooner() {
-    a_purge_beside_a_silence_deadline(140_000, 150_000);
-    a_purge_beside_a_silence_deadline(100_000, 134_000);
+    a_purge_beside_a_silence_deadline(140_000, 150_000, false);
+    a_purge_beside_a_silence_deadline(100_000, 134_000, false);
+}
+
+#[test]
+fn a_question_whose_reads_the_route_moves_between_leaves_a_standby_its_sooner_opening() {
+    a_purge_beside_a_silence_deadline(140_000, 150_000, true);
+}
+
+/// What a standby shows its record behind a purge's question.
+#[derive(Clone, Copy)]
+enum Shows {
+    /// Its client refuses an offered purge for no session.
+    NoSession,
+    /// Its client refuses an offered purge for no route.
+    Unrouted,
+    /// Its client accepts a datagram, a copy of the READY of its standing session.
+    Datagram,
+}
+
+/// A standby that shows `shows` 10 ms behind a purge's question. Slot 0 lists endpoint 1 ahead of endpoint 0. Endpoint 0's owner serves first, endpoint 1's owner takes the slot under the second tenure, and both then stop taking turns, so endpoint 0's record reads up over a session the route has left. A purge takes the last invalidate request number of endpoint 1's client and waits there. It asks 9 ms behind its admission and again 24 ms later. Between the two, at 19 ms, endpoint 1's client refuses a purge of another key for its spent request numbers and endpoint 0's client refuses it behind that, or endpoint 0's client accepts a datagram.
+///
+/// Returns endpoint 0's standing in the turns of the first question, of what the standby shows and of the second question, its times counted from the purge's admission.
+fn a_standby_behind_a_purges_question(shows: Shows) -> [Standing; 3] {
+    let mut read = Vec::new();
+    owners(0x6E22, &one_slot(&[1, 0]), 2, 2, |mut scene| {
+        scene.launch(0, (SHARDS[0], 1, 0));
+        let mut ready = None;
+        while !scene.serves(0) {
+            scene.round();
+            scene.cells[0].net.borrow_mut().retain(0, |bytes| {
+                let header = Message::decode(0, 0, 0, bytes).header;
+                if header.is_some_and(|header| header.kind == Kind::Ready) {
+                    ready = Some(bytes.to_vec());
+                }
+                true
+            });
+        }
+        scene.launch(1, (SHARDS[0], 2, 0));
+        scene.until(2_000, "the second owner's READY", |scene| scene.serves(1));
+        (scene.cells[0].silent, scene.cells[1].silent) = (true, true);
+        if matches!(shows, Shows::NoSession) {
+            spend_the_session_of_endpoint_0(&mut scene);
+        }
+        scene
+            .driver
+            .client_at(1)
+            .seed_invalidate_request(u64::MAX - 1);
+        let began_us = scene.now();
+        let waits = scene.submit(key(100), purge_of(1), &[], 400_000);
+        for (behind_us, asked) in [(9_000, 1), (19_000, 1), (33_000, 2)] {
+            while scene.now() < began_us + behind_us {
+                scene.round();
+            }
+            let refused = match shows {
+                _ if behind_us != 19_000 => None,
+                Shows::Datagram => {
+                    let ready = ready.as_ref().expect("the READY stood on the link");
+                    scene.cells[0].net.borrow_mut().inject(0, ready);
+                    None
+                }
+                Shows::NoSession | Shows::Unrouted => {
+                    Some(scene.submit(key(102), purge_of(1), &[], 400_000))
+                }
+            };
+            scene.round();
+            if let Some(refused) = refused {
+                let ended = scene.driver.take(refused);
+                assert!(
+                    matches!(ended, Taken::Done(ended) if ended.outcome == Outcome::OwnerUnavailable),
+                    "premise: both endpoints refuse the second purge in its first turn"
+                );
+            }
+            assert_eq!(
+                scene.driver.questions(),
+                asked,
+                "premise: the purge's questions, {behind_us} microseconds behind its admission"
+            );
+            read.push(match scene.driver.record_of(0).standing {
+                Standing::Up { silence_us } => Standing::Up {
+                    silence_us: silence_us.map(|at_us| at_us - began_us),
+                },
+                Standing::Down { next_open_us } => Standing::Down {
+                    next_open_us: next_open_us - began_us,
+                },
+                Standing::Opening { began_us: at_us } => Standing::Opening {
+                    began_us: at_us - began_us,
+                },
+            });
+        }
+        assert!(matches!(scene.driver.take(waits), Taken::Pending));
+    });
+    read.try_into().expect("three readings")
+}
+
+/// The deadline that a purge's question sets is a silence deadline as any other. Worked by hand: the question at 9 ms sets it one opening time of 25 ms later. A refusal for no session at 19 ms opens the standby in that turn. One for no route there takes the record down for one opening time, to 44 ms, though the deadline of 34 ms is the earlier. A datagram there clears the deadline. The second question, at 33 ms, sets it again where the record reads up, to 58 ms, and leaves the opening and the record that reads down as they are.
+///
+/// A question that takes the standby's record down reads down in the first column of every row, and no refusal and no datagram then moves it. One rule for every refusal for no route, which keeps an earlier deadline, leaves 34 ms in the second row.
+#[test]
+fn a_refusal_and_a_datagram_behind_a_purges_question_act_on_the_standbys_record_as_at_any_silence_deadline()
+ {
+    let set = |at_us| Standing::Up {
+        silence_us: Some(at_us),
+    };
+    let opening = Standing::Opening { began_us: 19_000 };
+    let down = Standing::Down {
+        next_open_us: 44_000,
+    };
+    let cleared = Standing::Up { silence_us: None };
+    assert_eq!(
+        [Shows::NoSession, Shows::Unrouted, Shows::Datagram]
+            .map(a_standby_behind_a_purges_question),
+        [
+            [set(34_000), opening, opening],
+            [set(34_000), down, down],
+            [set(34_000), cleared, set(58_000)],
+        ],
+        "the standby's record behind the question, behind a refusal for no session, one for no route or a datagram, and behind the next question"
+    );
+}
+
+/// The due tick at a question's deadline is a leaving, and where the holder lost its session by then, the recovery that begins there costs the holder one opening time at the most. Behind [`the_slot_moves`] endpoint 1's owner takes no turn more, endpoint 0's owner writes no coverage page, and a purge waits at endpoint 0. Its question at 9 ms sets endpoint 1's deadline at 34 ms. At 20 ms endpoint 0's session ends as a spent send sequence ends it, so its record reads up over no session and no endpoint holds the route. Every time here counts from the purge's admission.
+///
+/// Worked by hand: at 34 ms endpoint 1 is opened, and the recovery that its leaving begins takes endpoint 0's record down for one opening time, to 59 ms. A purge of another key at 40 ms is refused by both endpoints and ends `OwnerUnavailable` in its first turn, as it does with no recovery, where its refusal for no session would open endpoint 0 at 40 ms. Here endpoint 0 is opened at 59 ms, no later than one opening time behind that purge, and its owner acknowledges the next one. A recovery that leaves endpoint 0 down past that time fails the case.
+#[test]
+fn a_recovery_that_a_standbys_deadline_begins_opens_the_holder_that_lost_its_session_within_one_opening_time()
+ {
+    owners(0x6E23, &one_slot(&[0, 1]), 2, 2, |mut scene| {
+        the_slot_moves(&mut scene);
+        scene.cells[1].silent = true;
+        let coverage = scene.cells[0].coverage.take();
+        let began_us = scene.now();
+        let _waits = scene.submit(key(100), purge_of(1), &[], 400_000);
+        let through = |scene: &mut Owners<'_>, behind_us: u64| {
+            while scene.now() <= began_us + behind_us {
+                scene.round();
+            }
+            [0, 1].map(|at| scene.driver.record_of(at).standing)
+        };
+        let up = |silence_us| Standing::Up { silence_us };
+        assert_eq!(
+            through(&mut scene, 9_000),
+            [up(None), up(Some(began_us + 34_000))],
+            "the records in the turn of the question"
+        );
+        through(&mut scene, 20_000);
+        spend_the_session_of_endpoint_0(&mut scene);
+        let opened = Standing::Opening {
+            began_us: began_us + 34_000,
+        };
+        let down = Standing::Down {
+            next_open_us: began_us + 59_000,
+        };
+        assert_eq!(
+            through(&mut scene, 34_000),
+            [down, opened],
+            "the records in the turn of the standby's deadline"
+        );
+        through(&mut scene, 40_000 - ROUND_US);
+        let refused = scene.submit(key(102), purge_of(1), &[], 400_000);
+        let ended = scene.end(refused, 1);
+        assert_eq!(
+            (ended.outcome, ended.endpoint, ended.decided_us),
+            (Outcome::OwnerUnavailable, None, began_us + 40_000),
+            "the purge that both endpoints refused"
+        );
+        assert_eq!(
+            through(&mut scene, 59_000)[0],
+            Standing::Opening {
+                began_us: began_us + 59_000
+            },
+            "the holder's opening, no later than one opening time behind the refused purge"
+        );
+        scene.cells[0].coverage = coverage;
+        scene.until(50, "the holder's next READY", |scene| scene.serves(0));
+        let next = scene.submit(key(104), purge_of(1), &[], 400_000);
+        let next = scene.end(next, 400);
+        assert_eq!(
+            (next.outcome, next.endpoint),
+            (Outcome::Acknowledged, Some(0))
+        );
+    });
 }
 
 /// With nothing waiting and no standby recovery at work, a slot's move opens no session and asks nothing. Behind [`the_slot_moves`] endpoint 0's owner acknowledges one purge, and endpoint 1's owner still stands. Over twice the policy's backoff ceiling, 200 ms, no HELLO leaves toward either endpoint and no question leaves. A driver that shows an endpoint the refusal at the poll that withholds its session opens one with endpoint 1 one opening time behind the move.
@@ -2632,11 +2837,11 @@ fn negative_control_a_showing_at_each_withheld_session_opens_a_standby_of_an_idl
 
 /// A purge's question shows every standby of a slot of three alike. The slot lists its endpoints in the order `listed`. The owners of endpoints 0, 1 and 2 serve one after the other, each under a higher tenure, and all stand, so endpoint 2 holds the route and the other two read up over sessions the route has left. Endpoint 2's owner writes no coverage page, and one purge waits there.
 ///
-/// In the turn of the question that finds the two up, `asked_us` behind the purge's admission, both read down with their next opening one opening time of 25 ms behind it; each is then opened once, and endpoint 2 keeps its one session. Listed first, endpoint 2 takes the purge ahead of both, and that is the first question, at 9 ms. Listed last, it takes the purge past both, whose own refusals open them at 25 ms, and the question at 33 ms is the first to find them up again. A showing that reaches one endpoint leaves the other up.
+/// In the turn of the question that finds the two up, `asked_us` behind the purge's admission, both stay up with a deadline one opening time of 25 ms behind it; each is then opened once, and endpoint 2 keeps its one session. Listed first, endpoint 2 takes the purge ahead of both, and that is the first question, at 9 ms. Listed last, it takes the purge past both, whose own refusals open them at 25 ms, and the question at 33 ms is the first to find them up again. A showing that reaches one endpoint leaves the other with no deadline.
 ///
-/// Endpoint 1's READY names the shard `named`. Where that is not the slot's, endpoint 1 reads up under its slot's fault ahead of the question and has served nothing. The question takes it down at the same time as endpoint 0, and it is opened once behind that. A showing that walks the admitted endpoints alone leaves it up.
+/// Endpoint 1's READY names the shard `named`. Where that is not the slot's, endpoint 1 reads up under its slot's fault ahead of the question and has served nothing. The question gives it the same deadline as endpoint 0, and it is opened once behind that. A showing that walks the admitted endpoints alone leaves it none.
 ///
-/// Where `refused`, endpoint 2's link refuses every send from the turn behind the purge's admission on, so no question leaves, and both go down at the same time all the same: the showing stands behind the attempt to send. Endpoint 3 is the one endpoint of a second slot. Its READY activated its session, so its record reads up. That READY named a shard that no slot declares, and its client hands the route table nothing of such a shard, so the endpoint holds no route at all. The first slot's showing leaves it up.
+/// Where `refused`, endpoint 2's link refuses every send from the turn behind the purge's admission on, so no question leaves, and both get the deadline at the same time all the same: the showing stands behind the attempt to send. Endpoint 3 is the one endpoint of a second slot. Its READY activated its session, so its record reads up. That READY named a shard that no slot declares, and its client hands the route table nothing of such a shard, so the endpoint holds no route at all. The first slot's showing leaves it with no deadline.
 fn the_standbys_of_a_slot_of_three(
     listed: &'static [u32],
     named: u32,
@@ -2685,8 +2890,8 @@ fn the_standbys_of_a_slot_of_three(
             refused,
             "whether the link refused each question"
         );
-        let due = Standing::Down {
-            next_open_us: began_us + asked_us + OPEN_US,
+        let due = Standing::Up {
+            silence_us: Some(began_us + asked_us + OPEN_US),
         };
         assert_eq!(
             [0, 1, 2].map(|at| scene.driver.record_of(at).standing),
@@ -2717,7 +2922,7 @@ fn a_purge_s_question_at_the_third_of_three_endpoints_shows_both_others_alike() 
     the_standbys_of_a_slot_of_three(&[2, 0, 1], 11, 9_000, false);
 }
 
-/// The control: a showing that reaches one standby leaves the other's record up.
+/// The control: a showing that reaches one standby leaves the other with no deadline.
 #[test]
 #[should_panic(expected = "the slot's records in the turn of the question")]
 fn negative_control_a_showing_of_one_standby_leaves_the_other_up() {
@@ -2725,9 +2930,9 @@ fn negative_control_a_showing_of_one_standby_leaves_the_other_up() {
     the_standbys_of_a_slot_of_three(&[2, 0, 1], SHARDS[0], 9_000, false);
 }
 
-/// A get's question shows a standby nothing, and a purge beside it does at the question it makes due itself. Behind [`the_slot_moves`] endpoint 0's owner stops taking turns. A get is admitted there, and a purge 5 ms behind it. The question at 9 ms is the get's, since the purge has waited 4 ms, and endpoint 1's record stays up. At the next one, 24 ms later, the purge has waited 28 ms, and the record goes down for one opening time. A showing at every question, whatever request made it due, takes the record down at 9 ms.
+/// A get's question shows a standby nothing, and a purge beside it does at the question it makes due itself. Behind [`the_slot_moves`] endpoint 0's owner stops taking turns. A get is admitted there, and a purge 5 ms behind it. The question at 9 ms is the get's, since the purge has waited 4 ms, and endpoint 1's record gets no deadline. At the next one, 24 ms later, the purge has waited 28 ms, and the record gets one an opening time later. A showing at every question, whatever request made it due, sets it at 9 ms.
 ///
-/// Where `cancelled`, the caller cancels the purge behind the first question, and the next turn ends it `Cancelled` while the get waits on. The question at 33 ms is then the get's as well, and the record stays up. A schedule that clears the waiting requests at each turn and keeps the purge's time takes the record down there.
+/// Where `cancelled`, the caller cancels the purge behind the first question, and the next turn ends it `Cancelled` while the get waits on. The question at 33 ms is then the get's as well, and sets none. A schedule that clears the waiting requests at each turn and keeps the purge's time sets one there.
 fn a_gets_question_beside_a_purge(cancelled: bool) {
     owners(0x6E1F, &one_slot(&[0, 1]), 2, 2, |mut scene| {
         the_slot_moves(&mut scene);
@@ -2759,8 +2964,8 @@ fn a_gets_question_beside_a_purge(cancelled: bool) {
             assert!(matches!(scene.driver.take(get), Taken::Pending));
             return;
         }
-        let due = Standing::Down {
-            next_open_us: began_us + 33_000 + OPEN_US,
+        let due = Standing::Up {
+            silence_us: Some(began_us + 33_000 + OPEN_US),
         };
         assert_eq!(
             read,
@@ -2806,7 +3011,7 @@ fn a_move_beside_a_purge(admitted_us: u64) -> ((u64, u64, Standing), Standing) {
     read.expect("the scene ran")
 }
 
-/// A question due in the turn whose poll moves the slot's route shows the slot nothing. The purge is admitted 9 ms ahead of the READY that moves the route, so its question falls due in that turn, in which endpoint 0 no longer holds the route. The next turn ends the purge `Failed`, and that ending opens a session with endpoint 0 at once. A showing with no regard to who holds the route takes endpoint 0's own record down in the question's turn, and its opening comes one opening time later. One that passes over endpoint 0 as the endpoint that asks, and never reads whether it still holds the route, takes endpoint 2's record down in that turn.
+/// A question due in the turn whose poll moves the slot's route shows the slot nothing. The purge is admitted 9 ms ahead of the READY that moves the route, so its question falls due in that turn, in which endpoint 0 no longer holds the route. The next turn ends the purge `Failed`, and that ending opens a session with endpoint 0 at once. A question that takes the records of endpoints with no route down takes endpoint 0's own down in its turn, and its opening comes one opening time later. One that never reads whether the endpoint that asks still holds the route gives endpoint 2's record a deadline in that turn.
 #[test]
 fn a_question_in_the_turn_that_moves_the_route_leaves_the_former_holder_its_opening_at_once() {
     let ((moved_us, ..), _) = a_move_beside_a_purge(u64::MAX);

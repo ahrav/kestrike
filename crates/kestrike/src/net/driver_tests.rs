@@ -193,6 +193,8 @@ pub(super) enum Plant {
     WithheldShown,
     /// A purge's question shows the first endpoint of its slot that does not hold the route, and no other.
     FirstStandbyAlone,
+    /// No defect: another client that shares the route table takes the slot behind the question's first read of the route and ahead of the next, as [`raised`] does it.
+    RouteMovesInTheQuestion,
 }
 
 thread_local! {
@@ -202,6 +204,17 @@ thread_local! {
 /// Whether `plant` stands on this thread.
 pub(super) fn planted(plant: Plant) -> bool {
     PLANT.get() == Some(plant)
+}
+
+/// The act of another client that shares `routes`: the shard of the session that `seen` reads gets a READY one generation above that session's tenure.
+pub(super) fn raised(routes: &ShardRoutes, seen: super::client::SessionObserved) {
+    let active = seen.active.expect("a session holds the route");
+    let generation = active.tenure.generation.get() + 1;
+    let tenure = Tenure {
+        generation: super::ownership::ShardGeneration::new(generation).expect("a generation"),
+        ..active.tenure
+    };
+    routes.ready(active.shard, tenure, None);
 }
 
 /// A planted defect, taken out again when the guard drops.
