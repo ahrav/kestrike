@@ -121,7 +121,9 @@
 //! ```text
 //! READER BEGAN {"pid":P,"tenure":"g.a","first":ANSWER}
 //! READER ENDED {"pid":P,"tenures":[{"tenure":"g.a","first":ANSWER,"last":ANSWER,"exact":N,"missed":N}],
-//!     "no_answer":N,"no_session":N,"other_bytes":null,"wait_us":N,"ended":"every-key"}
+//!     "no_answer":N,"no_session":N,"owner_heard":N,"owner_heard_last":TIME,"send_refused":N,
+//!     "quiet":N,"quiet_last":{"count":N,"first":TIME,"last":TIME},"opened_last":TIME,
+//!     "other_bytes":null,"wait_us":N,"ended":"every-key"}
 //! ANSWER = {"key":N,"read":"exact","asked":TIME,"answered":TIME}
 //! TIME = {"wall_us":N,"boot_us":N}
 //! ```
@@ -130,7 +132,9 @@
 //! reader that is not reading is known by the lack of that line. `READER ENDED`, on one line, holds
 //! each tenure that answered, in the order of its first answer, with its first and last answer and
 //! the counts of both kinds; the GETs that ended with no answer, an owner's turn-down among them;
-//! the sessions that did not open; `null`, or the key and the tenure of an answer of other bytes as
+//! the sessions that did not open; three counts of those GETs and sessions by what their client saw
+//! of the owner, with one instant; the last run of quiet spans; the instant ahead of the last
+//! opening that became active; `null`, or the key and the tenure of an answer of other bytes as
 //! `{"key":N,"tenure":"g.a"}`; the longest wait of one GET as its word gave it; and the end. An
 //! answer is `exact` or `miss`. A time is a pair of whole microseconds: the wall clock since the
 //! epoch, read between two readings of the boot clock that lie less than a millisecond apart, and
@@ -139,6 +143,56 @@
 //! admission to its client, so ahead of its first send, and `answered` behind the return of its
 //! fetch, so behind its answer and its retirement. A step of the wall clock between two answers so
 //! stands in their pairs, and the reader judges none.
+//!
+//! Each GET under `no_answer` and each session under `no_session` has a span, from its admission to
+//! its count, and the record says what its client saw of the owner in that span. `owner_heard`
+//! counts those in whose span the socket took one datagram or more from the owner's address and
+//! ports, whatever the client then did with it. `send_refused` counts those in whose span a send
+//! was turned down, with an error of any kind. `quiet` counts those in whose span neither happened:
+//! nothing came from the owner's ports and every send was taken. One span can count under both of
+//! the first two, so the three do not add up to the two counts ahead of them, and `quiet` is the
+//! one count that a run may read as the owner's silence. `owner_heard_last` is the reading of the
+//! clocks at the end of the last span that `owner_heard` counts, and `null` where it counts none:
+//! the instant bounds that span's datagram from above and does not date it. `quiet_last` is the
+//! last unbroken run of quiet spans, `null` where `quiet` is 0: the count of its spans, and the
+//! readings of the clocks ahead of the admission of its first span and of its last. A run is
+//! broken by each span that is not quiet: an answer, exact or a miss, a span under `owner_heard` or
+//! `send_refused`, and an opening that became active; the quiet span behind it starts a run anew.
+//! `opened_last` is the reading ahead of the admission of the last opening of the reader's loop
+//! that became active, and `null` where none did: such an opening stands in no count, so an owner
+//! that completes a handshake and answers no GET behind it shows here alone. A session that the
+//! route then turns down is one that became active, and counts under `no_session` as well. A
+//! datagram of the owner's ports is any datagram from those sources, an answer to an earlier
+//! request among them: behind an answered GET whose last receipt the socket did not take, the
+//! owner sends that answer's tail again, and the span behind it takes those datagrams, so the first
+//! GET behind an answered one can count under `owner_heard` by the tail of the earlier answer.
+//!
+//! A quiet span lasts the least of three: its wait; what is left of the reader's time; and its
+//! client's own ladder of resends, behind which the client ends a GET as `Failed(OwnerUnavailable)`
+//! and fails an opening. Under the client configuration of the exercise, the parent's, that ladder
+//! is 693 milliseconds for a GET (`retry_us` and `attempts` of its fetch configuration) and 25 for
+//! an opening (`bootstrap_retry_us` and `bootstrap_attempts`): the values are that configuration's
+//! and no constant of the reader. A reader with a longer wait so counts one quiet session about
+//! every 25 milliseconds at an owner that is gone, and the count of quiet spans times the wait is
+//! no lower bound of the quiet time: the two instants of `quiet_last` give its length, up to the
+//! length of its last span.
+//!
+//! Four ways could end a GET or a session with no answer while the owner serves. A first fragment
+//! that is lost while a later one comes makes no reading: the owner sends the fragments behind an
+//! answer's first only behind the client's receipt of the first, so the client's retry brings the
+//! first again and the GET is answered late; a later fragment that is lost leaves a GET that took
+//! bytes, which prints its line and counts under `owner_heard`. A send that the kernel turned
+//! down, and a GET whose CANCEL no send took, count under `send_refused`. An opening that a later
+//! one supersedes while its answer is on its way counts under `owner_heard` where a datagram of
+//! that answer came inside its span. Where the owner sent nothing inside the span the session is
+//! quiet, and what comes late is taken, and refused, in the span behind it: an owner that answers
+//! more slowly than the longest wait of one GET reads as quiet for that span, so that wait is the
+//! resolution of `quiet`. An owner that answers an opening at a tenure below the one the reader has
+//! seen is counted under `no_session`, since the client routes no session there, and under
+//! `owner_heard`: a former owner that serves behind its successor is heard, and is not quiet. While
+//! the reader's own client turns a GET down for pressure, of its receive view or of its request
+//! slots, nothing is counted and nothing is printed, no span opens and no run is broken: a gap
+//! between the reader's lines is no reading of the owner.
 //!
 //! The reader ends by itself, `every-key`, once every key was answered, exact or as a miss, at one
 //! tenure later than the first that answered, and passes there alone. It ends failed at
@@ -279,6 +333,13 @@ impl Counts {
     /// The datagrams from every source but the owner's.
     fn foreign(&self) -> u64 {
         self.others.iter().map(|(_, count)| count).sum::<u64>() + self.beyond
+    }
+
+    /// The two counts that a reader judges a span by: the datagrams taken from the owner's address
+    /// and ports, and the sends that were turned down, of every kind.
+    fn marks(&self) -> (u64, u64) {
+        let refused = self.send_faults.iter().map(|(_, count)| count);
+        (self.taken.iter().sum(), refused.sum())
     }
 
     /// `rows` with a comma between two, or `none`.
@@ -992,12 +1053,16 @@ struct Answer {
     behind: Pair,
 }
 
+/// A reading of the clocks as the object of a reader's line.
+fn time(&(wall, boot): &Pair) -> String {
+    format!(r#"{{"wall_us":{wall},"boot_us":{boot}}}"#)
+}
+
 impl Answer {
     /// The answer as the object of a reader's line.
     fn told(&self) -> String {
         let read = if self.exact { "exact" } else { "miss" };
-        let time = |(wall, boot): Pair| format!(r#"{{"wall_us":{wall},"boot_us":{boot}}}"#);
-        let (key, asked, answered) = (self.key, time(self.ahead), time(self.behind));
+        let (key, asked, answered) = (self.key, time(&self.ahead), time(&self.behind));
         format!(r#"{{"key":{key},"read":"{read}","asked":{asked},"answered":{answered}}}"#)
     }
 }
@@ -1013,13 +1078,31 @@ struct Tenured {
 
 /// What a reader saw: each tenure that answered, in the order of its first answer, the GETs that
 /// ended with no answer, an owner's turn-down among them, the sessions that did not open, and the
-/// key and the tenure of an answer that held other bytes than the key's.
+/// key and the tenure of an answer that held other bytes than the key's. Each of those GETs and
+/// sessions has its span, from its admission to its count, and the span tells what its client saw
+/// of the owner in it: `owner_heard` counts those in whose span the socket took a datagram from the
+/// owner's address and ports, with the reading of the clocks at the end of the last such span,
+/// `send_refused` those in whose span a send was turned down, and `quiet` those in whose span
+/// neither happened. One span can count under both of the first two, and `quiet` alone says that
+/// nothing came while every send was taken. `stretch` is the last unbroken run of quiet spans:
+/// their count, and the readings ahead of the admission of its first and of its last. `broken`
+/// says that a span which is not quiet stands behind that run, so that the next quiet span starts
+/// a run of its own. `opened` is the reading ahead of the admission of the last opening of the
+/// reader's loop that became active. `span` holds, of the span that stands open, the reading ahead
+/// of its admission and the socket's two counts at its start.
 #[derive(Default)]
 struct Seen {
     tenures: Vec<Tenured>,
     no_answer: u64,
     no_session: u64,
+    owner_heard: (u64, Option<Pair>),
+    send_refused: u64,
+    quiet: u64,
+    stretch: Option<(u64, [Pair; 2])>,
+    broken: bool,
+    opened: Option<Pair>,
     other: Option<(u8, (u64, u32))>,
+    span: (Pair, (u64, u64)),
 }
 
 impl Seen {
@@ -1047,6 +1130,39 @@ impl Seen {
         (later && last.keys.len() == keys as usize).then_some("every-key")
     }
 
+    /// Starts the span of a GET or of an opening at its admission: `ahead` is the reading of the
+    /// clocks ahead of it, and `counts` the socket's there.
+    fn admits(&mut self, ahead: Pair, counts: &Counts) {
+        self.span = (ahead, counts.marks());
+    }
+
+    /// Judges the span that ends here, at the reading `at` of the clocks, with a GET or a session
+    /// that had no answer, by the socket's `counts`: it counts under `owner_heard` where a datagram
+    /// of the owner's ports came in the span, with `at` as the end of the last such span, under
+    /// `send_refused` where a send was turned down in it, and under `quiet` where neither happened.
+    /// A quiet span goes on the run of quiet spans that stands unbroken, or starts one; every other
+    /// span breaks the run. What stands behind the span starts at these counts, so that a second
+    /// count with no admission between the two is judged from the first on.
+    fn unanswered(&mut self, counts: &Counts, at: Pair) {
+        let ((ahead, marks), (taken, refused)) = (self.span, counts.marks());
+        let (heard, unsent) = (taken > marks.0, refused > marks.1);
+        if heard {
+            self.owner_heard = (self.owner_heard.0 + 1, Some(at));
+        }
+        self.send_refused += u64::from(unsent);
+        self.span.1 = (taken, refused);
+        if heard || unsent {
+            self.broken = true;
+            return;
+        }
+        self.quiet += 1;
+        self.stretch = match self.stretch.filter(|_| !self.broken) {
+            Some((count, [first, _])) => Some((count + 1, [first, ahead])),
+            None => Some((1, [ahead; 2])),
+        };
+        self.broken = false;
+    }
+
     /// The `READER ENDED` line of the process `pid` whose longest wait of one GET was `wait_us`, at
     /// the end `ended`.
     fn told(&self, pid: u32, wait_us: u64, ended: &str) -> String {
@@ -1062,7 +1178,20 @@ impl Seen {
             |(key, (g, a))| format!(r#"{{"key":{key},"tenure":"{g}.{a}"}}"#),
         );
         let (tenures, none) = (tenures.join(","), (self.no_answer, self.no_session));
-        let counts = format!(r#""no_answer":{},"no_session":{}"#, none.0, none.1);
+        let (heard, last) = self.owner_heard;
+        let last = last.as_ref().map_or_else(|| "null".to_owned(), time);
+        let stretch = self.stretch.map_or_else(
+            || "null".to_owned(),
+            |(count, [first, last])| {
+                let (first, last) = (time(&first), time(&last));
+                format!(r#"{{"count":{count},"first":{first},"last":{last}}}"#)
+            },
+        );
+        let opened = self.opened.as_ref().map_or_else(|| "null".to_owned(), time);
+        let counts = format!(
+            r#""no_answer":{},"no_session":{},"owner_heard":{heard},"owner_heard_last":{last},"send_refused":{},"quiet":{},"quiet_last":{stretch},"opened_last":{opened}"#,
+            none.0, none.1, self.send_refused, self.quiet
+        );
         let ends = format!(r#""wait_us":{wait_us},"ended":"{ended}""#);
         format!(
             r#"READER ENDED {{"pid":{pid},"tenures":[{tenures}],{counts},"other_bytes":{other},{ends}}}"#
@@ -1152,10 +1281,10 @@ fn fetched_by<'m>(
 }
 
 /// The body of `read` over `transport`, as the process `pid`: one session as the other bodies open
-/// it, then the keys of `load` in turn, one GET at a time with a wait of `wait_us`, each the client's
-/// own `get` under [`fetched_by`], and no PUT. `now` is given the reader's end and is read ahead of
-/// each GET's admission and behind the return of its fetch. Behind a GET that ended with no
-/// answer, and where the client holds no session or routes none, it asks the client for a new
+/// it, then the keys of `load` in turn, one GET at a time with a wait of `wait_us`, each the
+/// client's own `get` under [`fetched_by`], and no PUT. `now` is given the reader's end and is read
+/// ahead of each GET's admission and behind the return of its fetch. Behind a GET that ended with
+/// no answer, and where the client holds no session or routes none, it asks the client for a new
 /// session, which counts as not opened where it is not active inside `wait_us`, and goes on with
 /// the next key. The reader's end is one instant of the boot clock of `now`: its first reading,
 /// behind the first session's opening, and `life_us`. What is left of it is read ahead of each GET
@@ -1163,15 +1292,20 @@ fn fetched_by<'m>(
 /// has no outcome or is not retired one turn of the pump behind it counts as one with no answer and
 /// ends the reader. An answer, a miss and a complete read of other bytes among them, whose reading
 /// of `now` stands behind the end is not taken, and neither is an answer of a session on another
-/// shard than that of the first session that answered. `say` gets one line for each GET that took
-/// bytes and is not complete or that ended otherwise than complete, missing or by its client's own
-/// wait, one for the answer of an earlier tenure, one for an answer of another shard, one for an
-/// answer behind the end, one for a GET that is not retired at the end, and the `close` line of the
-/// session's report. `tell` gets the `READER BEGAN` line at the first answer and the
-/// `READER ENDED` line at the end, which is one of five: `every-key` ([`Seen::took`]), the one that
-/// passes; `other-bytes`, at a complete read inside the end that is not the key's object;
-/// `earlier-tenure-again`; `other-shard`; and `time`, once none of `life_us` is left, an answer
-/// came behind the end, or a GET is not retired at it.
+/// shard than that of the first session that answered. Each GET and each session that is counted
+/// with no answer is judged over its span ([`Seen::unanswered`]), at a reading of `now` that the
+/// loop takes with no turn of the pump between it and the count: the one behind the GET's fetch,
+/// the one ahead of a GET that the route refuses, and for an opening that did not open the next one
+/// ahead. An opening that became active leaves the reading ahead of it as the last such, and it and
+/// each answer break a run of quiet spans. `say` gets one line for each GET that took bytes and is
+/// not complete or that ended otherwise than complete, missing or by its client's own wait, one for
+/// the answer of an earlier tenure, one for an answer of another shard, one for an answer behind
+/// the end, one for a GET that is not retired at the end, and the `close` line of the session's
+/// report. `tell` gets the `READER BEGAN` line at the first answer and the `READER ENDED` line at
+/// the end, which is one of five: `every-key` ([`Seen::took`]), the one that passes; `other-bytes`,
+/// at a complete read inside the end that is not the key's object; `earlier-tenure-again`;
+/// `other-shard`; and `time`, once none of `life_us` is left, an answer came behind the end, or a
+/// GET is not retired at it.
 fn read_over<'m>(
     (who, pid): (Who, u32),
     (view, releases, _): Memory<'m>,
@@ -1196,11 +1330,21 @@ fn read_over<'m>(
     let (mut seen, mut serves, mut turn) = (Seen::default(), true, 0);
     // The shard of the first session that answered, which is the reader's.
     let mut shard = None;
+    // Whether the opening that the loop came round behind did not open.
+    let mut unopened = false;
     // The reader's one end, on the boot clock of `now`: its start, which waits for no pair of
-    // readings, and its life.
-    let until = now(0).1.saturating_add(life_us);
+    // readings, and its life. The span that stands open at the start begins there.
+    let start = now(0);
+    let until = start.1.saturating_add(life_us);
+    seen.admits(start, &client.transport().counts);
     let end = loop {
         let ahead = now(until);
+        if std::mem::take(&mut unopened) {
+            // A session that did not open is counted at the first reading behind its wait, with
+            // no turn of the pump between the two.
+            seen.no_session += 1;
+            seen.unanswered(&client.transport().counts, ahead);
+        }
         let left = until.saturating_sub(ahead.1);
         if left == 0 {
             break "time";
@@ -1214,17 +1358,31 @@ fn read_over<'m>(
             got.map(|id| ((tenure, active.shard), id))
         });
         let ((tenure, of), id) = match got {
-            Ok(got) => got,
+            Ok(got) => {
+                seen.admits(ahead, &client.transport().counts);
+                got
+            }
             Err(refused @ (GetRefused::NoSession | GetRefused::Unrouted)) => {
-                // A session at a tenure that the client's route turns down counts as not opened.
-                seen.no_session += u64::from(refused == GetRefused::Unrouted);
+                if refused == GetRefused::Unrouted {
+                    // A session at a tenure that the client's route turns down counts as not
+                    // opened, over the span that stands open: no turn of the pump lies between
+                    // the reading ahead and this count.
+                    seen.no_session += 1;
+                    seen.unanswered(&client.transport().counts, ahead);
+                }
+                seen.admits(ahead, &client.transport().counts);
                 client.session(from);
                 while client.state() == SessionState::Opening && pump.now_us() - from < wait {
                     pump.turn(&mut client);
                 }
                 client.abandon_opening();
                 serves = client.state() == SessionState::Active;
-                seen.no_session += u64::from(!serves);
+                unopened = !serves;
+                if serves {
+                    // An opening that became active stands in no count: its instant is kept, and
+                    // it breaks a run of quiet spans.
+                    (seen.opened, seen.broken) = (Some(ahead), true);
+                }
                 continue;
             }
             Err(_) => {
@@ -1235,16 +1393,18 @@ fn read_over<'m>(
         let waited = client.fetch_report().outcomes.timed_out;
         let at = format!("{}.{}", tenure.0, tenure.1);
         let by = from.saturating_add(left);
-        let Some((outcome, bytes)) = fetched_by(&mut client, id, pump, by) else {
+        let fetched = fetched_by(&mut client, id, pump, by);
+        let behind = now(until);
+        let Some((outcome, bytes)) = fetched else {
             // The GET has no outcome, or its CANCEL is not sent, at the reader's end: the close
             // below ends it, and nothing that comes behind the close is read.
             say(format!(
                 "read: key {n} at {at}: not retired at the reader's end"
             ));
             seen.no_answer += 1;
+            seen.unanswered(&client.transport().counts, behind);
             break "time";
         };
-        let behind = now(until);
         turn = (turn + 1) % load.keys;
         // An answer whose reading stands behind the reader's end is taken into no row and decides
         // no end but the reader's time. Its line says how it read.
@@ -1286,9 +1446,12 @@ fn read_over<'m>(
                     say(format!("read: key {n} at {at}: {outcome:?}"));
                 }
                 (seen.no_answer, serves) = (seen.no_answer + 1, false);
+                seen.unanswered(&client.transport().counts, behind);
                 continue;
             }
         };
+        // An answer, exact or a miss, breaks a run of quiet spans.
+        seen.broken = true;
         let answer = Answer {
             key: n,
             exact,
@@ -1527,8 +1690,12 @@ impl<'a> Datagrams<'a> for Eight {
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
         for datagram in batch {
-            // Behind the count that a case lets the owners' side send, a datagram is dropped.
-            if (self.held.cap.get()).is_some_and(|cap| self.held.sent.get() >= cap) {
+            // A datagram that a case has the owners' side skip is dropped, and so is each one behind
+            // the count that a case lets that side send.
+            let skipped = self.held.skip.get();
+            self.held.skip.set(skipped.saturating_sub(1));
+            let capped = (self.held.cap.get()).is_some_and(|cap| self.held.sent.get() >= cap);
+            if skipped > 0 || capped {
                 continue;
             }
             let mut whole = datagram.header.to_vec();
@@ -1545,13 +1712,15 @@ impl<'a> Datagrams<'a> for Eight {
     }
 }
 
-/// The pump of a case: each turn polls the client and then, unless `deaf` is set, ticks the disk of
+/// The pump of a case: each turn polls the client and then, unless `deaf` is set or the owner is slow
+/// ([`Held`]), ticks the disk of
 /// the made owner that serves and polls that owner, the second once [`Held`] says so, and moves the
 /// clock by [`STEP_US`]. The clock stands while a datagram that one side sent is not yet drawn by the
 /// other, so that no case's outcome rests on how soon the loopback hands a datagram over: a turn that
 /// finds one on its way is the same instant once more. Under a deaf owner the turn draws the
 /// datagrams of the base port and drops them, so that the port holds none when an owner hears again,
-/// and holds no clock; a datagram that has not come behind `1 << 20` turns fails the case with the
+/// and holds no clock; under a slow one the datagrams wait at the port, and the clock is held as
+/// little; a datagram that has not come behind `1 << 20` turns fails the case with the
 /// four counts. Each turn's end leaves this host's clock and the pump's own in [`Held`]. A body
 /// that turns the pump [`TURNS`] times is taken as one that does not end, and fails its case.
 struct Looped<'o, 's, 'a, 'r> {
@@ -1572,11 +1741,14 @@ impl<'m> Pump<'m, Observer> for Looped<'_, '_, '_, '_> {
     fn turn(&mut self, client: &mut Client<'m, Observer>) {
         let (now, held) = (self.now_us(), &self.held);
         client.poll(now);
+        // An owner whose side has sent the count that a case set is slow: it is not polled, and
+        // what the client sends waits at its port.
+        let slow = (held.slow.get()).is_some_and(|from| held.sent.get() >= from);
         if self.deaf.get() {
             while held.ports[0].recv_from(&mut [0]).is_ok() {
                 held.drawn.set(held.drawn.get() + 1);
             }
-        } else {
+        } else if !slow {
             let serves = usize::from(held.later.get());
             self.controls[serves].tick(64);
             self.owners[serves].poll(now);
@@ -1585,7 +1757,7 @@ impl<'m> Pump<'m, Observer> for Looped<'_, '_, '_, '_> {
         let there = (socket.counts.sent, held.drawn.get());
         let back = (held.sent.get(), socket.rx_drawn());
         let met = there.0 == there.1 && back.0 == back.1;
-        self.stood = u32::from(!met && !self.deaf.get()) * (self.stood + 1);
+        self.stood = u32::from(!met && !self.deaf.get() && !slow) * (self.stood + 1);
         let lost = "a datagram did not come: sent and drawn, to the owners and back";
         assert!(self.stood < 1 << 20, "{lost}: {there:?} {back:?}");
         self.turn += u64::from(self.stood == 0);
@@ -1602,14 +1774,20 @@ impl<'m> Pump<'m, Observer> for Looped<'_, '_, '_, '_> {
 /// What a case shares with the made owners' sides and with its pump: the sockets of the owners'
 /// eight ports, whether the second owner serves in the place of the first, this host's clock and the
 /// pump's at the end of the pump's last turn, and the sides' counts of datagrams drawn, of datagrams
-/// sent, and of datagrams drawn at [`FULL`] bytes, each as one datagram; where a case sets it,
-/// the count of datagrams sent behind which the owners' side sends none; and the case's share of
-/// the transport's word under which the socket takes no send.
+/// sent, and of datagrams drawn at [`FULL`] bytes, each as one datagram; and the case's share of
+/// the transport's word under which the socket takes no send. Where a case sets them: the count of
+/// datagrams sent behind which the owners' side sends none; the count of its next datagrams that
+/// the owners' side drops; the count of datagrams sent from which on the owner that serves is slow,
+/// polled by no turn; and a second descriptor of the observer's socket, through which a case has
+/// the kernel turn its sends down.
 #[derive(Default)]
 struct Held {
     ports: Vec<UdpSocket>,
     later: Cell<bool>,
     cap: Cell<Option<u64>>,
+    skip: Cell<u64>,
+    slow: Cell<Option<u64>>,
+    near: Option<UdpSocket>,
     turned: Cell<Option<SystemTime>>,
     at: Cell<u64>,
     drawn: Cell<u64>,
@@ -1652,6 +1830,7 @@ fn made_of<T>(
     ports[0].set_nonblocking(true).unwrap();
     let held = Rc::new(Held {
         ports,
+        near: Some(near.try_clone().unwrap()),
         ..Held::default()
     });
     let (mut owners, mut controls) = (Vec::new(), Vec::new());
@@ -2270,8 +2449,74 @@ fn reader_of(
         let keep = |line: String| told.borrow_mut().push(line);
         let lines: (&mut dyn FnMut(String), &mut dyn FnMut(String)) = (&mut &keep, &mut &keep);
         let run = read_over((who, 77), memory, fill.transport, pump, read, &now, lines);
-        (told.into_inner(), run.closed().0, drawn.into_inner())
+        let told = told.into_inner();
+        bounded(&told);
+        (told, run.closed().0, drawn.into_inner())
     })
+}
+
+/// The closing record among `told`, held to what its counts keep in every run: the GETs and the
+/// sessions with no answer are no fewer than the quiet ones and the greater of those with the
+/// owner heard and those with a send turned down, since a span counts under `quiet` or under one
+/// of the two others or under both of these; they are no more than the three together; and the
+/// instant of the last span with the owner heard is `null` where no span is one, and there alone.
+fn bounded(told: &[String]) -> Value {
+    let closing = told
+        .iter()
+        .find_map(|line| line.strip_prefix("READER ENDED "));
+    let closing = closing.expect("the closing record");
+    let record: Value = serde_json::from_str(closing).expect("one JSON object");
+    let count = |name: &str| record[name].as_u64().expect("a count");
+    let none = count("no_answer") + count("no_session");
+    let (heard, refused, quiet) = (count("owner_heard"), count("send_refused"), count("quiet"));
+    let holds = quiet + heard.max(refused) <= none && none <= quiet + heard + refused;
+    assert!(holds, "the counts of the spans: {closing}");
+    let undated = record["owner_heard_last"].is_null();
+    assert_eq!(undated, heard == 0, "the last span heard: {closing}");
+    record
+}
+
+/// The reading `i` of a case's clocks in the form of the reader's lines, written apart from the
+/// reader: the wall clock `9_000_000 + i`, and the boot clock `1_000 * i` with a second more behind
+/// the reading 40.
+fn instant(i: u64) -> String {
+    let boot = 1_000 * i + if i > 40 { 1_000_000 } else { 0 };
+    format!("{{\"wall_us\":{},\"boot_us\":{boot}}}", 9_000_000 + i)
+}
+
+/// The members of a closing record that count its GETs and its sessions with no answer, in the form
+/// of the reader's lines, written apart from the reader: `none` of each kind, of which `heard.0`
+/// had a datagram of the owner's ports in their span, the last of those spans ending at the
+/// instant `heard.1`, and `refused` had a send turned down. Every other one is quiet: no scene of a
+/// case holds a span of both kinds. Behind them stand `last`, the object of the last run of quiet
+/// spans ([`run`]) or `null`, and `opened`, the instant ahead of the last opening that became
+/// active, or `null`.
+fn counted(
+    none: (u64, u64),
+    heard: Option<(u64, String)>,
+    refused: u64,
+    [last, opened]: [Option<String>; 2],
+) -> String {
+    let (heard, at) = heard.unwrap_or((0, "null".to_owned()));
+    let quiet = none.0 + none.1 - heard - refused;
+    let [last, opened] = [last, opened].map(|member| member.unwrap_or("null".to_owned()));
+    format!(
+        "\"no_answer\":{},\"no_session\":{},\"owner_heard\":{heard},\"owner_heard_last\":{at},\
+         \"send_refused\":{refused},\"quiet\":{quiet},\"quiet_last\":{last},\"opened_last\":{opened}",
+        none.0, none.1
+    )
+}
+
+/// A run of `count` quiet spans in the form of the reader's lines, written apart from the reader:
+/// `first` and `last` are the instants ahead of the admission of its first span and of its last.
+fn run(count: u64, [first, last]: [String; 2]) -> String {
+    format!("{{\"count\":{count},\"first\":{first},\"last\":{last}}}")
+}
+
+/// The instant `boot_us` of the clock of [`clocked`] in the form of the reader's lines: its wall
+/// clock stands at 0.
+fn booted(boot_us: u64) -> String {
+    format!("{{\"wall_us\":0,\"boot_us\":{boot_us}}}")
 }
 
 /// An answer's object in the form of the reader's lines, written apart from the reader: the key `key`
@@ -2301,15 +2546,51 @@ fn first_two() -> String {
     tenure("1.2", ends, (2, 0))
 }
 
-/// Holds a reader under `scene` to its lines: `READER BEGAN` with the first tenure's first answer
-/// where a tenure answered, and `READER ENDED` with the objects `tenures`, the counts `none` of GETs
-/// that ended with no answer and of sessions that did not open, `other`, and the end `ended`, under
-/// which the last line passes for `every-key` alone. Gives each line of the body and the made
-/// owners' counts of datagrams drawn.
+/// The members of a closing record behind its tenures, in the form of the reader's lines, written
+/// apart from the reader: the counts `spans` ([`counted`]), no answer of other bytes, the wait
+/// `wait_us` and the end `time`.
+fn closing(spans: String, wait_us: u64) -> String {
+    format!(r#"{spans},"other_bytes":null,"wait_us":{wait_us},"ended":"time"}}"#)
+}
+
+/// Holds a reader under `scene` to its lines ([`held_to_heard`]), where each of its GETs and
+/// sessions with no answer was quiet and of one run: the GET that was asked for at the reading at
+/// which the owner goes deaf, and one opening at each reading from the second behind it to the
+/// last ahead of the reading at which an owner hears again, or to the reading 40 where none does.
+/// The opening at the reading at which an owner hears again is the one that became active.
 fn held_to(
     scene: Scene,
     tenures: &[String],
     none: (u64, u64),
+    ends: (&str, &str),
+) -> (Vec<String>, Vec<u64>) {
+    let ((silent, heard), ..) = scene;
+    let quiet = none.0 + none.1;
+    let last = (quiet > 0).then(|| (quiet, [silent, heard.min(41) - 1]));
+    let opened = (heard != NEVER).then_some(heard);
+    held_to_heard(scene, tenures, (none, None, last, opened), ends)
+}
+
+/// The GETs and the sessions with no answer of a reader's scene: the counts of both; of those,
+/// the count with the owner heard and the reading at the end of the last such span; the last run of
+/// quiet spans, as its count and the readings ahead of the admission of its first span and of its
+/// last; and the reading ahead of the last opening that became active.
+type Unanswered = (
+    (u64, u64),
+    Option<(u64, u64)>,
+    Option<(u64, [u64; 2])>,
+    Option<u64>,
+);
+
+/// Holds a reader under `scene` to its lines: `READER BEGAN` with the first tenure's first answer
+/// where a tenure answered, and `READER ENDED` with the objects `tenures`, the members of `none`
+/// ([`Unanswered`]) with no send turned down ([`counted`]), `other`, and the end `ended`, under
+/// which the last line passes for `every-key` alone. Gives each line of the body and the made
+/// owners' counts of datagrams drawn.
+fn held_to_heard(
+    scene: Scene,
+    tenures: &[String],
+    (none, heard, run_last, opened): Unanswered,
     (other, ended): (&str, &str),
 ) -> (Vec<String>, Vec<u64>) {
     let (told, last, drawn) = reader(scene);
@@ -2319,12 +2600,13 @@ fn held_to(
     let first = first.and_then(|first| first.split(",\"last\"").next());
     let began = first
         .map(|first| format!("READER BEGAN {{\"pid\":77,\"tenure\":\"1.2\",\"first\":{first}}}"));
+    let heard = heard.map(|(count, reading)| (count, instant(reading)));
+    let run_last = run_last.map(|(count, ends)| run(count, ends.map(instant)));
     let ended_line = format!(
-        "READER ENDED {{\"pid\":77,\"tenures\":[{}],\"no_answer\":{},\"no_session\":{},\
+        "READER ENDED {{\"pid\":77,\"tenures\":[{}],{},\
          \"other_bytes\":{other},\"wait_us\":50000,\"ended\":\"{ended}\"}}",
         tenures.join(","),
-        none.0,
-        none.1
+        counted(none, heard, 0, [run_last, opened.map(instant)])
     );
     let lines: Vec<_> = began.into_iter().chain([ended_line]).collect();
     let readers: Vec<_> = (told
@@ -2371,7 +2653,12 @@ fn a_reader_ends_by_itself_once_a_later_tenure_answered_every_key() {
         r#""answered":{"wall_us":9000012,"boot_us":12000}},"#,
         r#""last":{"key":0,"read":"exact","asked":{"wall_us":9000013,"boot_us":13000},"#,
         r#""answered":{"wall_us":9000014,"boot_us":14000}},"exact":2,"missed":0}],"#,
-        r#""no_answer":1,"no_session":3,"other_bytes":null,"wait_us":50000,"ended":"every-key"}"#
+        r#""no_answer":1,"no_session":3,"owner_heard":0,"owner_heard_last":null,"#,
+        r#""send_refused":0,"quiet":4,"quiet_last":{"count":4,"#,
+        r#""first":{"wall_us":9000005,"boot_us":5000},"#,
+        r#""last":{"wall_us":9000009,"boot_us":9000}},"#,
+        r#""opened_last":{"wall_us":9000010,"boot_us":10000},"#,
+        r#""other_bytes":null,"wait_us":50000,"ended":"every-key"}"#
     );
     assert_eq!(told[..2], [began, ended]);
 }
@@ -2495,14 +2782,22 @@ fn a_get_that_the_owner_turns_down_prints_its_line() {
     let miss = answer(9, "miss", 1, 0);
     let tenures = [tenure("1.2", [miss.clone(), miss], (0, 1))];
     let scene = ((3, 6), Some(None), (9, 1, 7), NEVER);
-    let (told, _) = held_to(scene, &tenures, (13, 1), ("null", "time"));
+    // Each of the twelve GETs that the second owner turned down had that owner heard in its span,
+    // and the last of them was asked for at the reading 40 and read behind it at 41. The GET and
+    // the session that the deaf owner left with no answer, admitted at the readings 3 and 5, were
+    // quiet and are the one quiet run. An opening became active ahead of each of the twelve GETs,
+    // the last at the reading 39.
+    let none = ((13, 1), Some((12, 41)), Some((2, [3, 5])), Some(39));
+    let (told, _) = held_to_heard(scene, &tenures, none, ("null", "time"));
     let single = told.iter().filter(|line| line.starts_with("read: "));
     let turned = vec!["read: key 9 at 1.4: Failed(TooLarge)"; 12];
     assert_eq!(single.collect::<Vec<_>>(), turned);
 }
 
 /// Runs the reader's body as process 77 over the filled keys 0 and 1 on the pump's clock, with a
-/// longest time of `life` and a wait of `wait` for one GET. `at` is told each reading's index and
+/// longest time of `life` and a wait of `wait` for one GET. The boot clock that the reader reads is
+/// the pump's, counted from the reader's first reading, and its wall clock stands at 0. `at` is
+/// told each reading's index and
 /// sets what the owners do. Gives each line the body said or told, in their order, with the run's
 /// last line behind them, and the time from the reader's first reading to its end.
 fn clocked((life, wait): (u64, u64), at: impl Fn(u64, &Cell<bool>, &Held)) -> (Vec<String>, u64) {
@@ -2515,8 +2810,9 @@ fn clocked((life, wait): (u64, u64), at: impl Fn(u64, &Cell<bool>, &Held)) -> (V
         let told = RefCell::new(Vec::<String>::new());
         let now = |_: u64| {
             at(readings.replace(readings.get() + 1), &deaf, held);
-            began.set(began.get().or(Some(held.at.get())));
-            (0, held.at.get())
+            let first = began.get().unwrap_or(held.at.get());
+            began.set(Some(first));
+            (0, held.at.get() - first)
         };
         let keep = |line: String| told.borrow_mut().push(line);
         let lines: (&mut dyn FnMut(String), &mut dyn FnMut(String)) = (&mut &keep, &mut &keep);
@@ -2524,6 +2820,7 @@ fn clocked((life, wait): (u64, u64), at: impl Fn(u64, &Cell<bool>, &Held)) -> (V
         let run = read_over((who, 77), memory, fill.transport, pump, read, &now, lines);
         let lasted = held.at.get() - began.get().expect("a first reading");
         let mut told = told.into_inner();
+        bounded(&told);
         told.push(run.closed().0);
         (told, lasted)
     })
@@ -2542,8 +2839,11 @@ fn a_reader_s_time_ends_the_get_in_flight() {
     });
     assert!(seen.borrow()[0] < seen.borrow()[5], "{seen:?}");
     assert!((30_000..30_000 + 2 * STEP_US).contains(&lasted), "{lasted}");
-    let ends = r#""no_answer":1,"no_session":0,"other_bytes":null,"wait_us":50000,"ended":"time"}"#;
-    assert!(told.iter().any(|line| line.ends_with(ends)), "{told:?}");
+    // The one quiet span is the third GET's, which was admitted at the reading 5.
+    let admitted = booted(seen.borrow()[5] - seen.borrow()[0]);
+    let last = Some(run(1, [admitted.clone(), admitted]));
+    let ends = closing(counted((1, 0), None, 0, [last, None]), 50_000);
+    assert!(told.iter().any(|line| line.ends_with(&ends)), "{told:?}");
 }
 
 /// A reader of 30,000 microseconds with a wait of 20,000 whose owner is away from its first reading.
@@ -2552,10 +2852,19 @@ fn a_reader_s_time_ends_the_get_in_flight() {
 /// waited the word's wait would end the reader 11,000 later.
 #[test]
 fn a_reader_s_time_ends_the_opening_in_flight() {
-    let (told, lasted) = clocked((30_000, 20_000), |_, deaf, _| deaf.set(true));
+    let seen = RefCell::new(Vec::new());
+    let (told, lasted) = clocked((30_000, 20_000), |_, deaf, held| {
+        deaf.set(true);
+        seen.borrow_mut().push(held.at.get());
+    });
     assert!((30_000..30_000 + 2 * STEP_US).contains(&lasted), "{lasted}");
-    let ends = r#""no_answer":1,"no_session":1,"other_bytes":null,"wait_us":20000,"ended":"time"}"#;
-    assert!(told.iter().any(|line| line.ends_with(ends)), "{told:?}");
+    // The GET was admitted at the reading 1 and the opening at the reading 3: one run of two.
+    let admitted = [1, 3].map(|reading| booted(seen.borrow()[reading] - seen.borrow()[0]));
+    let ends = closing(
+        counted((1, 1), None, 0, [Some(run(2, admitted)), None]),
+        20_000,
+    );
+    assert!(told.iter().any(|line| line.ends_with(&ends)), "{told:?}");
 }
 
 /// The owners' side sends one datagram more behind the reading ahead of the first GET and then none:
@@ -2575,11 +2884,14 @@ fn a_get_that_took_bytes_prints_its_line_where_its_client_ended_it() {
         }
     });
     assert_eq!(told[0], "read: key 0 at 1.2: Incomplete(TimedOut)");
-    let ended = concat!(
-        r#"READER ENDED {"pid":77,"tenures":[],"no_answer":1,"no_session":0,"#,
-        r#""other_bytes":null,"wait_us":20000,"ended":"time"}"#
+    // The GET's fragment came in its span, which ends at the reading behind its fetch, one step
+    // behind the GET's deadline.
+    let heard = Some((1, booted(21_000)));
+    let ended = closing(counted((1, 0), heard, 0, [None, None]), 20_000);
+    assert_eq!(
+        told[1],
+        format!(r#"READER ENDED {{"pid":77,"tenures":[],{ended}"#)
     );
-    assert_eq!(told[1], ended);
     assert!((20_000..20_000 + 2 * STEP_US).contains(&lasted), "{lasted}");
 }
 
@@ -2626,22 +2938,28 @@ fn a_read_of_other_bytes_behind_the_reader_s_end_decides_no_end_word() {
 }
 
 /// A reader of 30,000 microseconds with a wait of 10,000 whose socket takes no send from the reading
-/// ahead of its third GET on, as a full send buffer takes none. The GET never leaves and ends at its
+/// ahead of its first GET on, as a full send buffer takes none. The GET never leaves and ends at its
 /// wait, and its CANCEL stays unsent, so its retirement does not clear. The reader ends all the
 /// same, inside two steps of the pump behind its 30,000: it says that the GET is not retired,
 /// counts it under `no_answer`, writes `READER ENDED` with `time` and fails, and its last line
 /// holds the sends that were turned down. A reader that turned its pump until the retirement
-/// cleared would not end: the pump's bound on its turns fails such a body.
+/// cleared would not end: the pump's bound on its turns fails such a body. It is the fourth way by
+/// which a GET ends with no answer while its owner serves, a request slot that a CANCEL left
+/// taken: the record counts the GET under `send_refused`, and under neither `owner_heard` nor
+/// `quiet`. The GET is the reader's first, so that no fragment of an earlier answer is on its way
+/// in its span: behind an answered GET whose last receipt the socket did not take, the owner sends
+/// that answer's tail again, and the span would count under `owner_heard` as well.
 #[test]
 fn a_get_whose_cancel_stays_unsent_ends_the_reader_at_its_time_with_its_closing_line() {
     let (told, lasted) = clocked((30_000, 10_000), |reading, _, held| {
-        held.blocked.set(reading >= 5);
+        held.blocked.set(reading >= 1);
     });
     assert!((30_000..30_000 + 2 * STEP_US).contains(&lasted), "{lasted}");
     let unretired = "read: key 0 at 1.2: not retired at the reader's end";
     assert!(told.iter().any(|line| line == unretired), "{told:?}");
-    let ends = r#""no_answer":1,"no_session":0,"other_bytes":null,"wait_us":10000,"ended":"time"}"#;
-    assert!(told.iter().any(|line| line.ends_with(ends)), "{told:?}");
+    // The GET's span holds the sends that were turned down, and no datagram of the owner's.
+    let ends = closing(counted((1, 0), None, 1, [None, None]), 10_000);
+    assert!(told.iter().any(|line| line.ends_with(&ends)), "{told:?}");
     let last = told.last().expect("the run's last line");
     let opens = "read: ended time; the session is closed; the socket is closed; ";
     let fails = last.starts_with(opens) && last.ends_with("; status=fail");
@@ -2684,9 +3002,17 @@ fn held_to_its_shard(same: bool, at: &str) {
     let named = format!("read: key 1 at {at}: an answer of shard 70, and the reader's shard is 7");
     assert!(told.contains(&named), "{told:?}");
     let ended = format!(
-        "READER ENDED {{\"pid\":77,\"tenures\":[{}],\"no_answer\":1,\"no_session\":3,\
+        "READER ENDED {{\"pid\":77,\"tenures\":[{}],{},\
          \"other_bytes\":null,\"wait_us\":50000,\"ended\":\"other-shard\"}}",
-        first_two()
+        first_two(),
+        // The GET at the reading 5 and the openings at 7, 8 and 9 are one quiet run, and the
+        // opening at the reading 10 became active.
+        counted(
+            (1, 3),
+            None,
+            0,
+            [Some(run(4, [5, 9].map(instant))), Some(instant(10))]
+        )
     );
     assert!(told.contains(&ended), "{told:?}");
     let opens = "read: ended other-shard; the session is closed; the socket is closed; ";
@@ -2816,4 +3142,201 @@ fn a_broken_publication_fails_the_writer_behind_a_confirmed_put() {
     let ended = Err((Unpublished::Unconfirmed, line("Unknown")));
     assert!(write_end(&ended, "SIGTERM", (Some(at(7)), at(9))).1);
     assert!(!write_end(&ended, "SIGTERM", (None, at(9))).1);
+}
+
+/// The five counts of a closing record, in the order of its line: the GETs with no answer, the
+/// sessions that did not open, and of both those with the owner heard, those with a send turned
+/// down, and the quiet ones.
+fn spans(record: &Value) -> [Option<u64>; 5] {
+    let names = [
+        "no_answer",
+        "no_session",
+        "owner_heard",
+        "send_refused",
+        "quiet",
+    ];
+    names.map(|name| record[name].as_u64())
+}
+
+/// The first of four ways by which a GET or a session might end with no answer while its owner
+/// serves: the first fragment of an answer is lost while a later one comes. It makes no reading
+/// here. The owners' side drops the first datagram of the first GET's answer, and no fragment
+/// comes behind it: the owner sends the fragments behind an answer's first only behind the client's
+/// receipt of the first. The client asks once more at its retry, the owner sends the first
+/// fragment again and the others behind it, and the GET is answered exact, one step of the pump
+/// behind an undisturbed one, inside a reader's time that is as long as that GET. The record holds
+/// the answer and counts nothing: a reader that gave a GET up at its first lost fragment would
+/// count a GET with no answer against an owner that serves.
+#[test]
+fn a_get_whose_first_fragment_is_lost_is_answered_behind_its_client_s_retry() {
+    let (told, _) = clocked((4_000, 4_000), |reading, _, held| {
+        if reading == 1 {
+            held.skip.set(1);
+        }
+    });
+    let one = format!(
+        r#"{{"key":0,"read":"exact","asked":{},"answered":{}}}"#,
+        booted(0),
+        booted(4_000)
+    );
+    let began = format!(r#"READER BEGAN {{"pid":77,"tenure":"1.2","first":{one}}}"#);
+    let row = tenure("1.2", [one.clone(), one], (1, 0));
+    let ended = closing(counted((0, 0), None, 0, [None, None]), 4_000);
+    let ended = format!(r#"READER ENDED {{"pid":77,"tenures":[{row}],{ended}"#);
+    assert_eq!(told[..2], [began, ended]);
+}
+
+/// The second way: a new opening supersedes the one whose answer was on its way. The first GET takes
+/// its first fragment and no more, so it ends at its wait of 10,000 with the owner heard. In the
+/// opening behind it the owner answers the HELLO and is then slow, past the opening's wait: the
+/// reader ends that opening and asks for a new one, which supersedes it. The slow owner's answer to
+/// the first then comes and is refused, and the second opens inside what is left of the reader's
+/// time: the record counts one session and not two. The owner answered in the span of the opening
+/// that did not open, so the record counts that session under `owner_heard` and not under `quiet`:
+/// a record that counted it with the sessions that nobody answered would show a slow owner as a
+/// silent one. The instant of the last span heard is the end of the opening's span, the reading at
+/// 21,000 at which it is counted, and not the end of the GET's span at 11,000. The second opening
+/// became active with no answer behind it, so it stands in no count: the record states the instant
+/// ahead of it, that same reading, where a record of the counts alone would not show it.
+#[test]
+fn an_opening_that_a_later_one_supersedes_counts_with_the_owner_heard() {
+    let (told, _) = clocked((22_000, 10_000), |reading, _, held| match reading {
+        1 => held.cap.set(Some(held.sent.get() + 1)),
+        // The owners' side sends one datagram more, its answer to the HELLO, and is slow from there
+        // to the reading behind the opening's wait.
+        3 => {
+            held.cap.set(None);
+            held.slow.set(Some(held.sent.get() + 1));
+        }
+        4 => held.slow.set(None),
+        _ => {}
+    });
+    let heard = Some((2, booted(21_000)));
+    let ended = closing(
+        counted((1, 1), heard, 0, [None, Some(booted(21_000))]),
+        10_000,
+    );
+    let ended = format!(r#"READER ENDED {{"pid":77,"tenures":[],{ended}"#);
+    assert_eq!(told[1], ended, "{told:?}");
+}
+
+/// The third way: the kernel turns a send down. From the reading ahead of the first GET the write
+/// side of the observer's socket is shut, through a second descriptor of it, so that each send
+/// fails with the kernel's error for it. The GET never reaches the owner, which serves and draws no
+/// datagram from there on: it ends with nothing taken, prints no line and counts under `no_answer`,
+/// and each opening behind it counts under `no_session`. Each of them had a send turned down in its
+/// span, so the record counts each under `send_refused` and none under `owner_heard` or `quiet`,
+/// and the last line names the kernel's error among the send errors. A record with no such member
+/// would show a client that could send nothing as an owner that said nothing.
+#[test]
+fn a_get_whose_send_the_kernel_turns_down_counts_with_the_send_refused() {
+    let drawn = Cell::new([0; 2]);
+    let (told, _) = clocked((20_000, 10_000), |reading, _, held| {
+        if reading == 1 {
+            let near = held.near.as_ref().expect("the observer's socket");
+            // SAFETY: `near` keeps its descriptor open across the call, which reads no memory of
+            // the caller's. On a socket with no peer the call fails and shuts the write side all
+            // the same, which the sends behind it show.
+            let _no_peer = unsafe { libc::shutdown(near.as_raw_fd(), libc::SHUT_WR) };
+            drawn.set([held.drawn.get(); 2]);
+        }
+        drawn.set([drawn.get()[0], held.drawn.get()]);
+    });
+    let record = bounded(&told);
+    let [no_answer, no_session, heard, refused, quiet] = spans(&record);
+    assert_eq!((no_answer, heard, quiet), (Some(1), Some(0), Some(0)));
+    let none = no_answer
+        .zip(no_session)
+        .map(|(gets, sessions)| gets + sessions);
+    assert_eq!(refused, none, "{told:?}");
+    let printed = told.iter().any(|line| line.starts_with("read: key "));
+    assert!(!printed, "{told:?}");
+    let [ahead, behind] = drawn.get();
+    assert_eq!(ahead, behind, "the datagrams that the owners' side drew");
+    let last = told.last().expect("the run's last line");
+    let broken = format!("send errors: BrokenPipe/{}=", libc::EPIPE);
+    assert!(last.contains(&broken), "{last}");
+}
+
+/// A former owner that serves again behind its successor. The reader reads a key at the first
+/// owner's tenure, loses that owner, and reads at the second owner's, a later one. Then the first
+/// owner serves the station again. The GET that the reader sends it under the successor's session
+/// has no answer, and so has each session that the reader then opens: the former owner answers the
+/// opening at its own, lower tenure, which the reader's client routes no session at. Each of those
+/// sessions counts under `no_session` and, since the owner's answer came in its span, under
+/// `owner_heard`, with an instant behind the former owner's return; and so does that GET, which the
+/// former owner turns down with a datagram that the reader's client cannot take. The one quiet span
+/// is the GET that the deaf owner left with no answer, admitted at the reading 3. A record that
+/// held those sessions quiet would show a former owner that serves as a silent one, which is the
+/// reading a takeover asks for.
+#[test]
+fn a_former_owner_that_serves_again_counts_with_the_owner_heard() {
+    let seen = RefCell::new(Vec::new());
+    let (told, _) = clocked((40_000, 10_000), |reading, deaf, held| {
+        // The first owner is deaf to the second GET; the second owner serves from the opening
+        // behind it; and the first serves again from the reading ahead of the fourth GET.
+        deaf.set(reading == 3 || reading == 4);
+        held.later.set((5..8).contains(&reading));
+        seen.borrow_mut().push(held.at.get());
+    });
+    let clock: Vec<_> = seen
+        .borrow()
+        .iter()
+        .map(|at| at - seen.borrow()[0])
+        .collect();
+    let record = bounded(&told);
+    let [no_answer, no_session, heard, refused, quiet] = spans(&record);
+    assert_eq!((no_answer, refused, quiet), (Some(2), Some(0), Some(1)));
+    let sessions = no_session.filter(|sessions| *sessions >= 2);
+    assert_eq!(heard, sessions.map(|sessions| sessions + 1), "{told:?}");
+    let deaf = run(1, [booted(clock[3]), booted(clock[3])]);
+    let deaf: Value = serde_json::from_str(&deaf).unwrap();
+    assert_eq!(record["quiet_last"], deaf, "{told:?}");
+    let tenures = record["tenures"].as_array().map(Vec::len);
+    assert_eq!(tenures, Some(2), "the two tenures that answered: {told:?}");
+    let last = record["owner_heard_last"]["boot_us"].as_u64();
+    assert!(
+        last > Some(clock[8]),
+        "behind the former owner's return: {told:?}"
+    );
+}
+
+/// A run of quiet spans that an answer breaks, and that begins again. The owner is deaf to the
+/// reader's second GET and to the opening behind it, hears again and answers the third GET, and is
+/// deaf from the fourth GET on. The record counts every quiet span under `quiet`, and `quiet_last`
+/// holds the last run alone: the fourth GET, admitted at the reading 9, and each opening behind it,
+/// one at each reading from 11 to the last ahead of the reader's end, with the instants ahead of
+/// the first and of the last of them. A count that never started anew would hold the two quiet
+/// spans ahead of the answer as well, and would date the run from the reading 3. The opening that
+/// became active is the one at the reading 6.
+#[test]
+fn a_run_of_quiet_spans_that_an_answer_breaks_begins_again() {
+    let seen = RefCell::new(Vec::new());
+    let (told, _) = clocked((40_000, 10_000), |reading, deaf, held| {
+        deaf.set((3..6).contains(&reading) || reading >= 9);
+        seen.borrow_mut().push(held.at.get());
+    });
+    let clock: Vec<_> = seen
+        .borrow()
+        .iter()
+        .map(|at| at - seen.borrow()[0])
+        .collect();
+    // The reader's last reading is the one at which its time has passed, and admits nothing.
+    let admitted = clock.len() - 2;
+    assert!(admitted >= 11, "the readings of the scene: {clock:?}");
+    let openings = (admitted - 10) as u64;
+    let record = bounded(&told);
+    let counts = [
+        Some(2),
+        Some(1 + openings),
+        Some(0),
+        Some(0),
+        Some(3 + openings),
+    ];
+    assert_eq!(spans(&record), counts, "{told:?}");
+    let last = run(1 + openings, [booted(clock[9]), booted(clock[admitted])]);
+    let last: Value = serde_json::from_str(&last).unwrap();
+    assert_eq!(record["quiet_last"], last, "{told:?}");
+    let opened: Value = serde_json::from_str(&booted(clock[6])).unwrap();
+    assert_eq!(record["opened_last"], opened, "{told:?}");
 }
