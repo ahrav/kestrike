@@ -924,7 +924,7 @@ fn a_record_of_exit_0_is_read_beside_its_own_receipt_alone() {
     }
 }
 
-/// A failed run of a build ahead of the receipt stays a failed run: its record states exit 1, an `undelivered` of the error's kind and no `attempt`, and the checker prints a `RESULT` that reads `judged:cut`. A checker that asks every record for an attempt would print none, as for a run that left no record.
+/// A failed run of a build ahead of the receipt stays a failed run: its record states exit 1, an `undelivered` of the error's kind and no `attempt`, and the checker prints a `RESULT` that reads `judged:cut`, with both recovery figures as null beside its `seen` of true. A checker that asks every record for an attempt would print none, as for a run that left no record. The record's `undelivered` is held to null or a text, and neither form passes for the other: a record with both members is refused, and so is one with neither.
 #[test]
 fn a_record_of_exit_1_that_states_no_attempt_reads_judged_cut() {
     let dir = holding();
@@ -942,6 +942,34 @@ fn a_record_of_exit_1_that_states_no_attempt_reads_judged_cut() {
         (exit, &result["ok"], &result["reason_code"]),
         (0, &json!(false), &json!("judged:cut"))
     );
+    let both = json!({"first_recovered_hit": true, "refill_time": true});
+    assert_eq!(older["seen"], both, "premise: both events were seen");
+    assert_eq!(
+        (&result["first_hit_ms"], &result["refill_s"]),
+        (&Value::Null, &Value::Null),
+        "no recovery figure of a record whose exit is not 0"
+    );
+    older["undelivered"] = Value::Null;
+    put(dir.path(), &older);
+    assert_eq!(checked(dir.path()).0, 0, "a failed run that delivered");
+    let mut both = older.clone();
+    both["attempt"] = ATTEMPT.into();
+    let mut neither = older.clone();
+    neither.as_object_mut().unwrap().remove("undelivered");
+    let stating = |stated: Value| {
+        let mut other = older.clone();
+        other["undelivered"] = stated;
+        other
+    };
+    for (what, other) in [
+        ("a number", stating(json!(1))),
+        ("a truth", stating(json!(true))),
+        ("no member", neither),
+        ("both members", both),
+    ] {
+        put(dir.path(), &other);
+        assert_eq!(checked(dir.path()), (1, None), "{what}");
+    }
 }
 
 /// For the exit-0 record with printed arms, the checker requires null `teardown`, `unstopped`, `release`, `judge`, `limit` and `verdict`. It accepts an absent or null `unsynced`. It requires a `kernel_read` that is a text and a count of 0 hits reported from draining in each of the five phases.

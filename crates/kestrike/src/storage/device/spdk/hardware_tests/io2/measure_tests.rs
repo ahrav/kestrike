@@ -4802,6 +4802,52 @@ fn a_receipt_that_is_not_lodged_ends_with_exit_1_and_one_line_heard_from_a_child
     }
 }
 
+/// A run whose output failed leaves its record of exit 0, and the command says in one line on its error stream that such a record can stand there with no receipt. It says no such line where the name has lost that record: behind an amended publication, whose record states exit 1, and where another writer's file took the name. A delivered run says none. The case reads the lines of a child of its own.
+#[test]
+fn a_run_whose_output_failed_says_that_its_record_of_exit_0_can_stand_heard_from_a_child() {
+    use super::super::cell::record::RECORD;
+    use crate::exact_child;
+    let id = concat!(
+        module_path!(),
+        "::a_run_whose_output_failed_says_that_its_record_of_exit_0_can_stand_heard_from_a_child",
+    );
+    let id = id.split_once("::").expect("a module").1;
+    let child = exact_child::is_child(id);
+    if child {
+        exact_child::report(&exact_child::entered(id));
+    }
+    let ended = passing();
+    let last = 2 * ended.measures.len();
+
+    let state = Dir::new();
+    let left = EndLeft::behind(state.path(), ended.clone(), Some(last), &|| ());
+    assert_eq!((left.exit, exit_of(&left.record)), (1, Some(0)), "stands");
+
+    let state = Dir::new();
+    let unsynced = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+    SCRIPT.set(Some(scripted(vec![unsynced], |_| ())));
+    let left = EndLeft::behind(state.path(), ended.clone(), None, &|| ());
+    SCRIPT.take();
+    assert_eq!((left.exit, exit_of(&left.record)), (1, Some(1)), "amended");
+
+    let state = Dir::new();
+    let another = || std::fs::write(state.path().join(RECORD), "another writer's\n").unwrap();
+    let left = EndLeft::behind(state.path(), ended.clone(), Some(last), &another);
+    assert_eq!((left.exit, exit_of(&left.record)), (1, None), "replaced");
+
+    let state = Dir::new();
+    assert_eq!(EndLeft::behind(state.path(), ended, None, &|| ()).exit, 0);
+    if child {
+        return;
+    }
+    let said = said_by_a_child(id);
+    let line = format!(
+        "measure: {RECORD}: a record of exit 0 can stand at that name with no receipt: this run failed, and that record gives no pass"
+    );
+    let told = said.iter().filter(|said| **said == line).count();
+    assert_eq!(told, 1, "{said:?}");
+}
+
 /// A run retires an earlier receipt first. A receipt that cannot be removed, by a failed unlink or for a directory at its name, refuses the run ahead of the bind with every entry as it stood, and a removal that is not known to be on the disk refuses it as well. Where the retirement is refused for another name behind the receipt's, the earlier record stays and gives no pass.
 #[test]
 fn an_earlier_receipt_is_retired_ahead_of_every_other_name_and_refuses_a_run_that_keeps_it() {
