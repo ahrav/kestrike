@@ -2215,11 +2215,15 @@ fn uploaded(terminal: &Terminal) -> UploadOutcome {
 
 thread_local! {
     /// A case's planted fault: the links of this cell's owner lose every
-    /// datagram in every phase, so the owner never answers a client.
-    static SILENT: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+    /// datagram in every phase, so the owner never answers a client; with
+    /// a client named, that client's link of the cell alone, so the owner
+    /// answers every other client.
+    static SILENT: std::cell::Cell<Option<(u8, Option<usize>)>> =
+        const { std::cell::Cell::new(None) };
 }
 
-/// The planted fault of [`silenced`], taken out again where this drops.
+/// The planted fault of [`silenced`] and of [`silenced_toward`], taken
+/// out again where this drops.
 struct Silenced;
 
 impl Drop for Silenced {
@@ -2231,7 +2235,16 @@ impl Drop for Silenced {
 /// Plants, for the cluster worlds run on this thread while the returned
 /// guard lives, an owner of cell `cell` that never answers.
 fn silenced(cell: u8) -> Silenced {
-    SILENT.set(Some(cell));
+    SILENT.set(Some((cell, None)));
+    Silenced
+}
+
+/// Plants, for the partitions that take their faults on this thread while
+/// the returned guard lives, a link between `client` and the owner of
+/// cell `cell` that loses every datagram, with the cell's other links as
+/// the faults it takes leave them.
+fn silenced_toward(cell: u8, client: usize) -> Silenced {
+    SILENT.set(Some((cell, Some(client))));
     Silenced
 }
 
@@ -3356,11 +3369,14 @@ impl Cell for Part<'_, '_> {
     }
 
     fn set_faults(&mut self, links: Faults, device: DeviceFaults, release: TxRelease) {
-        let links = match SILENT.get() == Some(self.cell) {
-            true => Faults { loss: 100, ..links },
-            false => links,
-        };
-        for net in &self.stand.nets {
+        for (client, net) in self.stand.nets.iter().enumerate() {
+            let silent = SILENT.get().is_some_and(|(cell, toward)| {
+                cell == self.cell && toward.is_none_or(|toward| toward == client)
+            });
+            let links = match silent {
+                true => Faults { loss: 100, ..links },
+                false => links,
+            };
             let mut net = net.borrow_mut();
             net.set_faults(0, links);
             net.set_faults(1, links);

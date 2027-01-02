@@ -7367,30 +7367,54 @@ fn a_complete_read_counts_under_no_missing_endpoint_and_under_no_number_above_th
     }
 }
 
-/// The judge holds a read to the floor its key has where the read is
-/// issued, whoever issues it and whatever became of its session: it keeps
-/// no clock of a client from that client's last read. The wrong form is a
-/// judge that holds the first read of a client that came back to the
-/// floor of that client's last read ahead of its fall. Client 0 publishes
-/// version 0 of key 0 and the reader, client 1, reads it exactly. Owner
-/// 0's links then lose every datagram: a GET of the reader ends in
-/// silence, and its driver's session with owner 0 no longer stands. The
-/// links are sound again, and while the reader is still down client 0
-/// publishes version 1 and the publication is collected, which raises the
-/// key's floor to 1. Once the reader holds its next session its first GET
-/// is issued under that floor, and owner 0 serves it complete. With the
+/// The world issues a read under the floor its key has where the read is
+/// issued, whoever issues it and whatever became of its session, and the
+/// judge holds the read to that floor: neither keeps a clock of a client
+/// from that client's last read. The wrong forms are a judge that holds
+/// the first read of a client that came back to the floor of that
+/// client's last read ahead of its fall, and a world that issues that
+/// read under such a floor. Client 0 publishes version 0 of key 0 and the
+/// reader, client 1, reads it exactly. The reader's link to owner 0, and
+/// no other link, then loses every datagram: a GET of the reader ends in
+/// silence, and its session with owner 0 no longer stands, while client
+/// 0's does. With the reader's link still down client 0 publishes version
+/// 1 and the publication is collected, which raises the key's floor to 1.
+/// The link is sound again, and once the reader holds its next session
+/// its first GET is issued by the world's own issue of a generated GET,
+/// which reads the floor itself, and owner 0 serves it complete. With the
 /// catalog's stale-read plant the judge is handed, in the place of that
 /// read's bytes, the object of version 0, which the reader held when it
 /// went down: the read fails the rule on a version older than one
 /// collected before it. The same history with the read as owner 0 served
 /// it passes with a second hit. A judge that kept the reader's floor of 0
-/// across the fall would take version 0.
+/// across the fall, and a world that issued the read under it, would
+/// each take version 0.
 #[test]
 fn the_first_read_of_a_client_that_came_back_is_held_to_the_floor_at_its_issue() {
+    /// Client 0 publishes `version` of key 0 at owner 0, and the
+    /// publication is collected, which raises the key's floor to it.
+    fn told(
+        cells: &mut [Box<dyn super::Cell + '_>],
+        clients: &mut (dyn super::Logical + '_),
+        checker: &mut Checker,
+        now: &mut u64,
+        version: u32,
+    ) {
+        let object = content(0, version, 0, 2000);
+        assert_eq!(
+            cells[0].put(0, version, object, false, *now),
+            super::APPLIED
+        );
+        checker.invoked(0, 0, 2000);
+        let collection = upload_ended(cells, clients, checker, now, 0);
+        cells[0].apply(&collection, *now, checker, Plant::None);
+        assert_eq!(
+            (checker.floor(0), checker.first.get()),
+            (version, None),
+            "version {version} is published and its publication collected"
+        );
+    }
     const READER: usize = 1;
-    /// The span owner 0 stays silent behind the reader's fall, over which
-    /// the reader's openings fail and its driver backs off.
-    const SILENT_US: u64 = 300_000;
     let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
     for late in [true, false] {
         let mut judged = false;
@@ -7414,78 +7438,52 @@ fn the_first_read_of_a_client_that_came_back_is_held_to_the_floor_at_its_issue()
                     &mut now,
                     |cells, _, _| cells[0].active(0) && cells[0].active(READER),
                 );
-                for version in [0, 1] {
-                    let object = content(0, version, 0, 2000);
-                    assert_eq!(cells[0].put(0, version, object, false, now), super::APPLIED);
-                    checker.invoked(0, 0, 2000);
-                    let collection =
-                        upload_ended(&mut cells, &mut *clients, &mut checker, &mut now, 0);
-                    cells[0].apply(&collection, now, &mut checker, Plant::None);
-                    assert_eq!(
-                        (checker.floor(0), checker.first.get()),
-                        (version, None),
-                        "version {version} is published and its publication collected"
-                    );
-                    if version == 1 {
-                        assert!(
-                            !cells[0].active(READER),
-                            "the premise: version 1 is told while the reader is down"
-                        );
-                        break;
-                    }
-                    // The reader's last read ahead of its fall: version 0,
-                    // exactly.
-                    let get = cells[0].get(READER, 0, (checker.floor(0), 0), false, now);
-                    assert_eq!(get, super::APPLIED);
-                    driven_together(
-                        (&mut cells[..], &mut *clients),
-                        &mut checker,
-                        &mut now,
-                        |cells, _, _| cells[0].pending(READER) == 0,
-                    );
-                    assert_eq!(
-                        (checker.last, checker.reached.hits, checker.first.get()),
-                        (Some((0, 0, 0)), 1, None),
-                        "the reader read version 0 exactly"
-                    );
-                    // Owner 0 answers nothing: the reader's next GET ends in
-                    // silence, and its session with owner 0 falls.
-                    cells[0].set_faults(super::link_faults(100, 0, 0, 0), super::SOUND, release);
-                    let get = cells[0].get(READER, 0, (checker.floor(0), 0), false, now);
-                    assert_eq!(get, super::APPLIED);
-                    driven_together(
-                        (&mut cells[..], &mut *clients),
-                        &mut checker,
-                        &mut now,
-                        |cells, _, _| cells[0].pending(READER) == 0 && !cells[0].active(READER),
-                    );
-                    assert_eq!(
-                        (
-                            cells[0].active(READER),
-                            checker.reached.refused,
-                            checker.first.get()
-                        ),
-                        (false, 1, None),
-                        "the premise: the silent GET counts as refused, and the reader is down"
-                    );
-                    let until = now + SILENT_US;
-                    while now < until {
-                        let from = now;
-                        driven_to(
-                            (&mut cells[..], &mut *clients),
-                            &mut checker,
-                            &mut now,
-                            (until, Plant::None),
-                            |_, _, _| false,
-                        );
-                        assert!(now > from, "the run's clock moves while owner 0 is silent");
-                    }
-                    cells[0].set_faults(sound, super::SOUND, release);
-                    assert!(
-                        cells[0].active(0) && !cells[0].active(READER),
-                        "the premise: client 0's session stood, and the reader is still down"
-                    );
-                }
+                told(&mut cells, &mut *clients, &mut checker, &mut now, 0);
+                // The reader's last read ahead of its fall: version 0,
+                // exactly.
+                let get = cells[0].get(READER, 0, (checker.floor(0), 0), false, now);
+                assert_eq!(get, super::APPLIED);
+                driven_together(
+                    (&mut cells[..], &mut *clients),
+                    &mut checker,
+                    &mut now,
+                    |cells, _, _| cells[0].pending(READER) == 0,
+                );
+                assert_eq!(
+                    (checker.last, checker.reached.hits, checker.first.get()),
+                    (Some((0, 0, 0)), 1, None),
+                    "the reader read version 0 exactly"
+                );
+                // The reader's link to owner 0 loses every datagram: its
+                // next GET ends in silence, and its session falls.
+                let silent = super::silenced_toward(0, READER);
+                cells[0].set_faults(sound, super::SOUND, release);
+                let get = cells[0].get(READER, 0, (checker.floor(0), 0), false, now);
+                assert_eq!(get, super::APPLIED);
+                driven_together(
+                    (&mut cells[..], &mut *clients),
+                    &mut checker,
+                    &mut now,
+                    |cells, _, _| cells[0].pending(READER) == 0 && !cells[0].active(READER),
+                );
+                assert_eq!(
+                    (
+                        cells[0].active(READER),
+                        cells[0].active(0),
+                        checker.reached.refused,
+                        checker.first.get()
+                    ),
+                    (false, true, 1, None),
+                    "the premise: the silent GET counts as refused, the reader is down and client 0's session stands"
+                );
+                // Version 1 is told while the reader's link is down.
+                told(&mut cells, &mut *clients, &mut checker, &mut now, 1);
+                assert!(
+                    !cells[0].active(READER),
+                    "the premise: version 1 is told while the reader is down"
+                );
+                drop(silent);
+                cells[0].set_faults(sound, super::SOUND, release);
                 driven_together(
                     (&mut cells[..], &mut *clients),
                     &mut checker,
@@ -7493,23 +7491,40 @@ fn the_first_read_of_a_client_that_came_back_is_held_to_the_floor_at_its_issue()
                     |cells, _, _| cells[0].active(READER),
                 );
                 assert!(cells[0].active(READER), "the reader's session came back");
-                // The reader's first read since it came back, issued under
-                // the floor the key has now.
-                let floor = checker.floor(0);
-                let get = cells[0].get(READER, 0, (floor, 0), false, now);
-                assert_eq!((get, floor), (super::APPLIED, 1));
+                // The reader's first read since it came back, issued as
+                // the world issues a generated GET: the world reads the
+                // key's floor, and the case hands it none.
+                let topology = Topology {
+                    owners: 2,
+                    keys: 1,
+                    hot: 0,
+                };
+                let broad = shape("cluster-broad").unwrap();
+                let mut world = world(broad, topology, cells, checker, super::Phase::Done);
+                world.clients = clients;
+                let get = world.workload(super::GET, 0, (READER, 0, 0), now);
+                assert_eq!(
+                    (get, world.checker.floor(0)),
+                    (super::APPLIED, 1),
+                    "the world issued the reader's GET, at a floor of 1"
+                );
                 driven_together(
-                    (&mut cells[..], &mut *clients),
-                    &mut checker,
+                    (&mut world.cells[..], &mut *world.clients),
+                    &mut world.checker,
                     &mut now,
                     |_, _, runnable| runnable.iter().any(reads),
                 );
                 let mut runnable = Vec::new();
-                cells[0].runnable(now, &mut runnable);
+                world.cells[0].runnable(now, &mut runnable);
                 let read = (runnable.into_iter().find(reads)).expect("the read has its terminal");
-                assert_eq!(checker.first.get(), None, "no failure ahead of the read");
+                assert_eq!(
+                    world.checker.first.get(),
+                    None,
+                    "no failure ahead of the read"
+                );
                 let plant = if late { Plant::StaleRead } else { Plant::None };
-                cells[0].apply(&read, now, &mut checker, plant);
+                world.cells[0].apply(&read, now, &mut world.checker, plant);
+                let checker = &world.checker;
                 let stale = super::Failure::Violation(
                     Obligation::History,
                     cataloged(
