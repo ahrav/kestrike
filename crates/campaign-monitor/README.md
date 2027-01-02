@@ -13,6 +13,9 @@ export PATH="$PWD/target/release:$PATH"   # cargo build installs nothing
 The first package builds `campaign`, the program the monitor calls to read
 a state directory (`--state`); reading a supplied snapshot (`--file`) needs
 the monitor alone, `cargo build --locked --release -p campaign-monitor`.
+With `--ssh HOST` the monitor runs `campaign` on that host, so the machine
+that runs the monitor needs the monitor alone there too, and `campaign` has
+to stand on the host that holds the directory.
 
 ## Start watching
 
@@ -44,6 +47,24 @@ counts and the worst signal.
 | `--history PATH` / `--no-history` | where samples go; default `~/.local/state/campaign-monitor/HASH.jsonl` for `--state` |
 | `--color never\|16\|256\|truecolor` | override color detection |
 | `--ascii` | ASCII glyphs for consoles without Unicode |
+
+The warning that the state filesystem fills within a day needs a sample
+with free bytes that is at least an hour older than the snapshot. The
+detector sees the newest samples of a history, 10,000 at most, and the
+current observation normally takes one of the places. Where no sample is
+old enough, the monitor gives no forecast and no notice of that.
+
+While the snapshot's clock runs with the wall clock, a watch of one poll a
+second records at most 3,600 samples an hour. Watches that share a history
+record the same stamp only once; for three that each see stamps of their
+own, the most is 10,800. A source whose clock runs slower fills the hour
+sooner. The remedy is fewer samples in each history: a `--history` file
+for each watch, or fewer polls.
+
+Watches and `check` runs share one default history file when they have the
+same home directory and the same source (`--state`, `--ssh` and
+`--campaign`) and give neither `--history` nor `--no-history`. The critical
+signals for low space and for no free inodes need no history.
 
 ## Tabs
 

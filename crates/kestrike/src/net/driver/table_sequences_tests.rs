@@ -927,8 +927,8 @@ impl State {
             count: 0,
         };
         offered.push(Call::Lend);
-        for slot in 0..ENTRIES {
-            if self.lents[slot].is_some() {
+        for (slot, lent) in self.lents.iter().enumerate() {
+            if lent.is_some() {
                 offered.push(Call::Unlend { slot });
                 offered.push(Call::Put { slot, valid: true });
                 offered.push(Call::Put { slot, valid: false });
@@ -944,17 +944,17 @@ impl State {
                 offered.push(Call::Take { request, now_us });
             }
         }
-        for slot in 0..ENTRIES {
-            if self.dones[slot].is_some() {
+        for (slot, done) in self.dones.iter().enumerate() {
+            if done.is_some() {
                 offered.push(Call::Release { slot });
             }
         }
         for now_us in [EARLY_US, DEADLINE_US] {
             offered.push(Call::Next { now_us });
         }
-        for entry in 0..ENTRIES {
+        for (entry, polled) in self.polled.iter().enumerate() {
             offered.push(Call::Admitted { entry });
-            if matches!(self.polled[entry], Polled::Started(..)) {
+            if matches!(polled, Polled::Started(..)) {
                 for outcome in [Outcome::Complete, Outcome::Expired] {
                     offered.push(Call::Publish { entry, outcome });
                 }

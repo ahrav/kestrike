@@ -10,6 +10,7 @@
 //! (`kestrike::failover::rollout::print::word`). The inspector holds a word of its own, which prints through
 //! the same text of a set and through no call of that word.
 
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::fs::File;
@@ -29,7 +30,6 @@ use kestrike::failover::retire::Target;
 use kestrike::failover::rollout::Family;
 use kestrike::failover::standbys::{Census, Entry, Zone};
 use kestrike::net::ownership::Shard;
-use kestrike::storage::device::BlockWrite;
 use kestrike::storage::store::dynamo::text;
 use kestrike::storage::store::{ITEM_LIMIT, Key};
 use kestrike::version::{self, Access, Format};
@@ -79,10 +79,35 @@ fn kind(key: &Key) -> (&'static [u8; 4], &'static str, &'static str) {
     }]
 }
 
-/// `unbased` decodes `text` as standard base64: one or more four-symbol groups, `=` padding in the last group
-/// only, and an optional trailing line feed. `unbased` returns `None` for other input.
-fn unbased(text: &[u8]) -> Option<Vec<u8>> {
+/// The symbols of each line but the last that `base64` writes where no option sets another width.
+const BASED_COLUMNS: usize = 76;
+
+/// The digits of each line but the last that `xxd -p` writes where no option sets another width.
+const HEXED_COLUMNS: usize = 60;
+
+/// `flat` returns the symbols of `text` as one line, without an optional trailing line feed: the text itself
+/// where it holds no other line feed, and the join of its lines where they hold `columns` symbols each and one
+/// to `columns` in the last. `flat` returns `None` for lines of another form.
+fn flat(text: &[u8], columns: usize) -> Option<Cow<'_, [u8]>> {
     let text = text.strip_suffix(b"\n").unwrap_or(text);
+    if !text.contains(&b'\n') {
+        return Some(Cow::Borrowed(text));
+    }
+    let lines = text.chunks_exact(columns + 1);
+    let last = lines.remainder();
+    if last.is_empty() || lines.clone().any(|line| line[columns] != b'\n') {
+        return None;
+    }
+    // A line feed in any other place stays among the symbols, and the caller's alphabet refuses it.
+    let symbols = lines.flat_map(|line| &line[..columns]);
+    Some(Cow::Owned(symbols.chain(last).copied().collect()))
+}
+
+/// `unbased` decodes `text` as standard base64: one or more four-symbol groups, `=` padding in the last group
+/// only, and an optional trailing line feed. The symbols stand on one line of any length, or in lines of
+/// [`BASED_COLUMNS`] symbols with one to [`BASED_COLUMNS`] in the last. `unbased` returns `None` for other input.
+fn unbased(text: &[u8]) -> Option<Vec<u8>> {
+    let text = flat(text, BASED_COLUMNS)?;
     if text.is_empty() || !text.len().is_multiple_of(4) {
         return None;
     }
@@ -117,9 +142,10 @@ fn unbased(text: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// `unhexed` accepts one or more pairs of case-insensitive hexadecimal digits followed by an optional line feed
-/// and returns the bytes they spell. `unhexed` returns `None` for other input.
+/// and returns the bytes they spell. The digits stand on one line of any length, or in lines of
+/// [`HEXED_COLUMNS`] digits with one to [`HEXED_COLUMNS`] in the last. `unhexed` returns `None` for other input.
 fn unhexed(text: &[u8]) -> Option<Vec<u8>> {
-    let text = text.strip_suffix(b"\n").unwrap_or(text);
+    let text = flat(text, HEXED_COLUMNS)?;
     if text.is_empty() || !text.len().is_multiple_of(2) {
         return None;
     }
@@ -361,10 +387,7 @@ fn pair_line(recorded: &RecordedPair) -> String {
             largest_units,
             admitted,
         } = limits;
-        let encoding = match encoding {
-            BlockWrite::Atomic => "atomic",
-            BlockWrite::Sealed => "sealed",
-        };
+        let encoding = encoding.word();
         format!(
             " limits slots {slots} payload_units {payload_units} reserve_units {reserve_units} chunk_len \
              {chunk_len} encoding {encoding} largest_units {largest_units} admitted {admitted}"
@@ -1011,6 +1034,9 @@ mod tests {
         assert_eq!(unbased(b"U0hSRAA=\n"), Some(b"SHRD\0".to_vec()));
         assert_eq!(unbased(b"U0hSRAAA"), Some(b"SHRD\0\0".to_vec()));
         assert_eq!(unbased(b"+/+/"), Some(vec![0xfb, 0xff, 0xbf]));
+        let lines = [&[b'A'; 76][..], b"\nAQI="].concat();
+        let joined = [&[0; 57][..], &[1, 2]].concat();
+        assert_eq!(unbased(&lines), Some(joined));
         let refused: [&[u8]; 9] = [
             b"",
             b"\n",

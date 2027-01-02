@@ -102,7 +102,7 @@ use super::renewal::Renewal;
 use super::time_namespace;
 use crate::entropy::{EntropyError, nonce_from, os_entropy};
 use crate::failover::poll::Holder;
-use crate::failover::records::{Label, LabelState, ShardRecord, VolumeRecord};
+use crate::failover::records::{Label, LabelState, ShardRecord, StandbyWord, VolumeRecord};
 use crate::failover::report::{Ended, Phase, RecoveryStatus, Withdrawal};
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, State};
@@ -1271,6 +1271,10 @@ pub enum Served<'s, 'a, 'm, P: Platform, D: Disk, T> {
 /// error is neither retried nor reported, and a sink that takes a part of the line is offered the rest no second
 /// time, so the sink may hold a partial line; a tenure that ends before its first safe hit writes no line.
 ///
+/// A turn whose view changed what the owner finds of its enrolled standby adds one line that says so, in one `write`
+/// call under the same rules, also where that turn ends the tenure. A turn that unwinds ahead of that call writes
+/// none.
+///
 /// After the last serving turn and before teardown, `serve` makes one attempt to write the tenure's
 /// [`refusal_line`] to `record` if any refusal count is nonzero, in one `write` call.
 pub fn serve<'s, 'a, 'm, P, D, T>(
@@ -1337,10 +1341,11 @@ fn stopped_whole(exit: Exit, tail: Tail) -> Exit {
 }
 
 /// One serving turn of `owner` at `at`, the body of [`serve`]'s loop. The turn polls the owner, runs `duties` on
-/// it, makes the tenure's one attempt at its [`recovery_line`] once the line exists, and returns the exit that ends
+/// it, makes the tenure's one attempt at its [`recovery_line`] once the line exists, offers `record` a line of its own
+/// where the duties' view changed what the owner finds of its enrolled standby, and returns the exit that ends
 /// the tenure, if any: the exit [`ended`] names for the owner's state, ahead of the exit `duties` returned, or
 /// [`Exit::Stopped`] when `stop` reads set. `recorded` is the tenure's: false at its first turn, and set by the turn
-/// that writes the line.
+/// that writes the recovery line.
 ///
 /// `owner` is a `Live` owner with its tenure's coverage installed, as [`bring_up`] returns it and as a rise
 /// stepped through `turn_up` leaves it: a serving turn advances no bring-up. A turn latches no exit: a later
@@ -1374,6 +1379,9 @@ where
     if !*recorded {
         record_line(owner, recorded, record);
     }
+    if let Some(word) = owner.take_standby_word() {
+        standby_line(owner, word, at, record);
+    }
     if let Some(exit) = ended(owner).or(duty) {
         return Some(exit);
     }
@@ -1391,7 +1399,9 @@ where
 /// storage's readiness. The loss is read for a poisoned owner too, where [`ended`] returns ahead of it: a poll
 /// that unwound ahead of the volume's tick leaves a device that was lost since the turn before unread. Each
 /// reading has an unwind boundary of its own, so a sink that unwinds under the line keeps the loss's reading.
-/// `recorded` is the flag the tenure's turns took, so the line is attempted once for the tenure.
+/// `recorded` is the flag the tenure's turns took, so the line is attempted once for the tenure. The turn's line on
+/// the enrolled standby is neither attempted nor repeated here: a turn that unwound ahead of its write leaves none,
+/// and a sink that unwound under the write can hold a part of it.
 #[must_use = "the exit ends the tenure whose turn unwound"]
 pub fn unwound<'a, P, D, T>(
     owner: &Owner<'_, 'a, '_, P, D, T>,
@@ -1439,6 +1449,27 @@ fn fills_open<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let (generation, epoch) = owner.authority_report().tenure;
     let (g, a) = (generation.get(), epoch.get());
     let line = format!("fills-open g {g} a {a} at {at}\n");
+    let _ = record.write(line.as_bytes());
+}
+
+/// Writes what the turn's view changed of the owner's word on its enrolled standby: `standby-lacks` names the first
+/// limit by which the standby cannot hold the owner's set, and `standby-holds` ends that state for the same host. The
+/// tenure is read from the session: [`Owner::authority_report`] samples the clock, and a clock that unwinds there would
+/// end the turn as unwound with the line unwritten.
+#[cold]
+fn standby_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+    (host, lack): StandbyWord,
+    at: u64,
+    record: &mut dyn std::io::Write,
+) {
+    let tenure = owner.tenure();
+    let (g, a) = (tenure.generation().get(), tenure.epoch().get());
+    let host = host.get();
+    let line = match lack {
+        Some(lack) => format!("standby-lacks g {g} a {a} host {host} limit {lack} at {at}\n"),
+        None => format!("standby-holds g {g} a {a} host {host} at {at}\n"),
+    };
     let _ = record.write(line.as_bytes());
 }
 

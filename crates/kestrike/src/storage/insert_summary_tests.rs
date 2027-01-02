@@ -16,6 +16,8 @@
 //! - `an_insert_into_the_other_chain_leaves_this_chains_word`: the control. The same seam with the bucket taken
 //!   from the key's third byte publishes the second key into base bucket one, so bucket zero's word stays the
 //!   first key's bits and bucket one's word holds the second key's: the union is taken over one chain.
+//! - `the_summary_word_reader_refuses_a_drained_storage_ahead_of_its_index_mapping`: the helper that reads the
+//!   summary words refuses a drained storage by the index's checked accessor.
 
 use std::sync::atomic::Ordering;
 
@@ -71,7 +73,7 @@ fn storage_under(seam: Seam) -> Storage<TestPlatform> {
 
 /// Reads the two summary words and looks up `keys`, each through the same registration.
 fn seen(storage: &Storage<TestPlatform>, step: &'static str, keys: &[Key]) -> Seen {
-    let index = storage.index.as_ref().unwrap();
+    let index = storage.index().expect("a live storage with an index");
     let shard = index.image.shard(ShardIndex(0)).unwrap();
     // SAFETY: the index mapping is live and no publisher runs.
     let summaries = unsafe { shard.summaries(&index.mapping) };
@@ -90,6 +92,17 @@ fn seen(storage: &Storage<TestPlatform>, step: &'static str, keys: &[Key]) -> Se
         visible: report(storage, 0).visible as u64,
         lookups,
     }
+}
+
+/// `seen` refuses a drained storage by the index's checked accessor, ahead of any reference into the index mapping
+/// the finalization released.
+#[test]
+fn the_summary_word_reader_refuses_a_drained_storage_ahead_of_its_index_mapping() {
+    use super::attempt_tests::{drained, refusal};
+    let storage = drained(2);
+    let refusals = [("seen", refusal(|| seen(&storage, "drained", &[])))];
+    let checked = |helper| (helper, "a live storage with an index".to_owned());
+    assert_eq!(refusals, ["seen"].map(checked));
 }
 
 /// The union of `summary_bits` over `tags`.

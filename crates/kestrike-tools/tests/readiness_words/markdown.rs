@@ -8,6 +8,7 @@
 use std::ops::Range;
 
 use kestrike_tools::readiness;
+use kestrike_tools::tools::scan_document_figures::marks;
 
 /// The bytes between a line's start and its container's content: indentation, a quote mark, a
 /// bullet and an ordered item's number.
@@ -246,14 +247,18 @@ impl Items {
 ///
 /// The error is `line {n} holds {form}`, where `n` counts the first refused line from 1 and `form`
 /// is the refusal's constant. `shown` reports the first line containing `<!--` before checking
-/// other forms. `shown` checks for a leading byte order mark next.
+/// other forms, but for one of the [`marks`] of a figure: a page shows nothing of it, and the range
+/// of its line is among those that `shown` returns. `shown` checks for a leading byte order mark
+/// next.
 pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
-    if let Some(at) = text.find("<!--") {
+    let marks = marks(text);
+    let hides = |(at, line): (usize, &str)| line.contains("<!--") && !marks.contains(&at);
+    if let Some(at) = text.split('\n').enumerate().position(hides) {
         return Err(format!(
             "line {} holds `<!--`; a Markdown document that the word tables read holds no HTML \
              comment and no comment opener, inside a fenced block or outside one, so the writer \
              takes it out of the document",
-            text[..at].matches('\n').count() + 1
+            at + 1
         ));
     }
     if text.starts_with('\u{feff}') {
@@ -277,6 +282,13 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
             continue;
         }
         let coded = items.coded(line);
+        if marks.contains(&index) {
+            veils.push(offset..offset + line.len());
+            width = None;
+            brackets = Brackets::default();
+            items.above = Above::Closed;
+            continue;
+        }
         if let Some(open) = opens(line).map_err(refused)? {
             let info = open.indent + open.length;
             if info < line.len() {
