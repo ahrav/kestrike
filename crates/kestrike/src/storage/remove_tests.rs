@@ -1036,10 +1036,13 @@ fn an_invalidation_at_terminal_minus_four_commits_and_leaves_the_shard_serving()
 /// A malformed table refuses removal `Corrupt` and poisons the gate: a
 /// reserved control bit found by the walk, a found pair with `V` already
 /// zero, an emptied bucket whose stack top is past the stack or whose
-/// outgoing link is out of range or names the bucket itself, and a link out
-/// of range behind the found pair's own bucket. Each table is refused under a
-/// depth bound of one, which its chain reaches, and of two, which admits a
-/// second link, so that there the bad link is all that is wrong with it.
+/// outgoing link is out of range or names the bucket itself, a link out of
+/// range behind the found pair's own bucket, and a reserved control bit of a
+/// bucket there that holds no pair, which would take the bit to the free
+/// stack. Each table is refused under a depth bound of one, which its chain
+/// reaches, and of two, which admits a second link, so that there the bad
+/// word is all that is wrong with it. A refusal stores no control or link
+/// word of any bucket.
 #[test]
 fn malformed_tables_refuse_removal_and_poison_the_gate() {
     let plant =
@@ -1066,6 +1069,14 @@ fn malformed_tables_refuse_removal_and_poison_the_gate() {
                         .store(TERMINAL - 2, Ordering::SeqCst);
                 }
                 corrupt(&storage, &published);
+                let index = storage.index.as_ref().unwrap();
+                let shard = index.image.shard(ShardIndex(0)).unwrap();
+                // SAFETY: the index mapping is live.
+                let buckets = unsafe { shard.buckets(&index.mapping) };
+                let words = || -> Vec<(u64, usize)> {
+                    (buckets.iter().map(|b| (b.control(), b.next()))).collect()
+                };
+                let linked = words();
                 let before = report(&storage, 0);
                 assert_eq!(
                     removal(&storage, &published),
@@ -1073,6 +1084,7 @@ fn malformed_tables_refuse_removal_and_poison_the_gate() {
                     "depth {depth}, {exhausting}"
                 );
                 assert_eq!(report(&storage, 0), before, "depth {depth}, {exhausting}");
+                assert_eq!(words(), linked, "depth {depth}, {exhausting}");
                 assert_eq!(
                     storage.invalidate(&key(0x11), TRIES, &mut budget()),
                     Err(InvalidateError::Contended)
@@ -1167,6 +1179,31 @@ fn malformed_tables_refuse_removal_and_poison_the_gate() {
             let shard = &storage.index.as_ref().unwrap().geometry.shards()[0];
             let tail = bucket(storage, shard.base);
             tail.corrupt(tail.control(), overflow_link(storage));
+        },
+        |storage, ids| {
+            storage
+                .remove(&key(1), ids[0], TRIES, &mut budget())
+                .unwrap_err()
+        },
+    );
+    // A cancel emptied the overflow bucket, and its control word has a
+    // reserved bit.
+    plant(
+        &|storage, ids| {
+            let shard = &storage.index.as_ref().unwrap().geometry.shards()[0];
+            let tail = bucket(storage, shard.base);
+            let tag = storage.route(&key(15)).unwrap().tag();
+            assert!(tail.reserve_pair(1, tag, AllocationId::new(SlotIndex(23), 1)));
+            storage
+                .remove(&key(15), ids[14], TRIES, &mut budget())
+                .unwrap();
+            assert!(tail.cancel_pair(1));
+            assert_eq!(
+                (tail.control(), bucket(storage, 0).next()),
+                (0, OverflowLink::encode(0).unwrap().raw()),
+                "premise: overflow bucket 0 is linked and holds no pair"
+            );
+            tail.corrupt(RESERVED_BIT, tail.next());
         },
         |storage, ids| {
             storage

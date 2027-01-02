@@ -28,16 +28,21 @@
 //! the chain, wherever it stands there. Two tests start from one chain of 29 or 30 keys with one
 //! overflow bucket or both emptied that way. Two more start from a fill's own place: one from a key
 //! that is invalidated while its fill is open, and one from a replacement in each of two chains,
-//! behind which a third chain of the shard is filled.
+//! behind which a third chain of the shard is filled. One test damages the count of an open fill's
+//! claim and holds that the removal finds it ahead of the chain's visits.
 
 use std::cell::Cell;
 use std::ops::Range;
+use std::sync::atomic::Ordering;
 
 use super::allocation::RetireOutcome;
+use super::attempt::FillServiceError;
 use super::attempt_tests::{invalidate, service, shard_control};
+use super::budget::WorkBudget;
 use super::owner::Storage;
 use super::publication_tests::{
-    BUCKET, chain_keys, chain_storage, chain_words, drain, fill_base, free_stack, publish, reserved,
+    BUCKET, chain_keys, chain_state, chain_storage, chain_words, drain, fill_base, free_stack,
+    publish, reserved,
 };
 use super::publish_tests::{
     PAGE, TRIES, budget, candidates, completed, index_config, install_seam, key, one_chain, report,
@@ -47,10 +52,10 @@ use super::remove::RemoveError;
 use super::tables::SlotIndex;
 use super::test_platform::TestPlatform;
 use super::volume_fixture::{Device, arena_with};
-use super::{AllocationId, PublishError, ShardReport};
+use super::{AllocationId, InvalidateError, PublishError, ShardReport};
 use crate::index::{
-    Bucket, BucketView, Identity, IndexConfig, Key, OverflowLink, PAIRS, ScanWork, ShardIndex,
-    read_stable, scan_chain, still,
+    Bucket, BucketView, HASH_CHARGE, Identity, IndexConfig, Key, OverflowLink, PAIRS, ScanWork,
+    ShardIndex, read_stable, scan_chain, still,
 };
 
 /// The overflow buckets of the scene's shard.
@@ -589,6 +594,62 @@ fn a_bucket_that_an_invalidation_s_refund_emptied_goes_back_at_the_chain_s_next_
     drop(open);
     service(&storage);
     assert_eq!(state(), (BUCKET - 1, 0, whole, None, vec![1, 0]));
+}
+
+/// An invalidation of a key that is visible in the base bucket, with a replacement of it open whose
+/// claim the shard does not count, refuses `Corrupt` and poisons the gate, also where its budget ends
+/// ahead of the one visit behind the pair. With the claim counted, the same budget refuses
+/// `BudgetExhausted` and leaves the gate open, so it pays the walk to the pair and the scan of the fill
+/// table and nothing behind them. Neither refusal changes the pair, the links or the stack.
+#[test]
+fn a_claim_that_the_shard_does_not_count_is_corrupt_ahead_of_the_visits_behind_the_pair() {
+    // The fill table's records, which the scan for the key's fill visits whole.
+    const RECORDS: usize = 16;
+    // The hash pass, the gate attempt, and the base bucket's visit with one comparison for each of its
+    // pairs and one for the identity in the first; then the records' visits and one comparison, for the
+    // open fill's key.
+    const PAID: usize = HASH_CHARGE + 1 + 1 + (BUCKET + 1) + RECORDS + 1;
+    let storage = chain_storage(16);
+    let buffers = arena_with(4, 17);
+    let mut dev = Device::new(&storage, &buffers);
+    let keys = chain_keys();
+    fill_base(&storage, &mut dev, &keys, 0);
+    let open = reserved(&storage, &keys[0], &[14; 20]).unwrap();
+    let (buckets, base) = buckets(&storage);
+    let pair = &buckets[storage.route(&keys[0]).unwrap().bucket()];
+    let state = || {
+        (
+            chain_state(&storage),
+            buckets[base].next(),
+            (pair.control(), pair.identity(0)),
+        )
+    };
+    assert_eq!(
+        (chain_words(&storage).0, free_stack(&storage)),
+        (Some(0), vec![1]),
+        "premise: the open replacement's place stands in overflow bucket 0, behind the pair"
+    );
+    for (counted, refusal) in [
+        (1, InvalidateError::BudgetExhausted),
+        (0, InvalidateError::Corrupt),
+    ] {
+        let claims = &shard_control(&storage).reserved;
+        claims.store(counted, Ordering::Relaxed);
+        let before = state();
+        let mut paid = WorkBudget::new(PAID);
+        let ended = storage.invalidate(&keys[0], TRIES, &mut paid);
+        assert_eq!(
+            (ended.err(), paid.remaining(), paid.counters().visits),
+            (Some(refusal), 0, 1 + RECORDS),
+            "{counted} claims counted"
+        );
+        assert_eq!(state(), before, "{counted} claims counted");
+    }
+    assert_eq!(
+        storage.service_fills(ShardIndex(0), TRIES, &mut budget()),
+        Err(FillServiceError::Poisoned)
+    );
+    std::mem::forget(open);
 }
 
 /// A replacement in a chain whose base bucket is full pops an overflow bucket

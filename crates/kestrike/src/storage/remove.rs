@@ -946,6 +946,12 @@ fn revoke(hold: &Hold<'_>, control: &ShardControl, joint: Option<Joint<'_>>) -> 
 /// second empty one waits for another removal. `None` when every linked
 /// bucket stays held.
 ///
+/// A bucket that a cancel emptied has a control word of zero. Any other word
+/// without a held pair is malformed, and on the free stack only the pop of
+/// the bucket would find it, so the walk refuses it while the chain still
+/// links the bucket. It does not tell a linked bucket that also stands on the
+/// free stack from one that a cancel emptied: neither holds a pair.
+///
 /// The walk reached the found pair after `found.followed` links and stopped
 /// there, so this is the only check of the rest: the chain must end within
 /// the `hold.depth` links of the depth bound, each below the overflow count,
@@ -965,8 +971,9 @@ fn revoke(hold: &Hold<'_>, control: &ShardControl, joint: Option<Joint<'_>>) -> 
 /// # Errors
 ///
 /// `Corrupt` on a link out of range or a chain past the depth bound, whether
-/// or not a bucket is empty, and on a link back to the found pair's own
-/// emptied bucket; `BudgetExhausted` when a visit cannot be paid.
+/// or not a bucket is empty, on a link back to the found pair's own emptied
+/// bucket, and where the first bucket without a held pair has a control word
+/// other than zero; `BudgetExhausted` when a visit cannot be paid.
 #[inline(always)]
 fn emptied(
     shard: &ShardImage,
@@ -1004,6 +1011,10 @@ fn emptied(
         let bucket = shard.geometry.base + overflow;
         let record = hold.buckets.get(bucket).ok_or(Refusal::Corrupt)?;
         if recycle.is_none() && held_pairs(record.control()) == 0 {
+            // The pop asks the same of a stack bucket.
+            if record.control() != 0 {
+                return Err(Refusal::Corrupt);
+            }
             recycle = Some((prev, overflow, record.next()));
         }
         prev = bucket;
@@ -1056,6 +1067,19 @@ fn clear(
         Err(Unstable::Terminal) => None,
         Ok(stable) => Some(stable),
     };
+    // The revoked attempt's place, checked here so its refund inside the
+    // bracket cannot fail. The check precedes the chain's visits: a claim
+    // that the table contradicts is `Corrupt` also where the budget ends at
+    // one of them.
+    if let Some(Joint {
+        association: Some((_, _, place, owner)),
+        ..
+    }) = &joint
+        && let Some(claimed) = Claimed::of(**place)
+        && place_claim::check(&hold, control, claimed, *owner).is_none()
+    {
+        return Err(Refusal::Corrupt.into());
+    }
     // What the found pair's removal does to its chain and the counters,
     // decided and checked before the sequence moves.
     let top = control.free_top.load(Ordering::Relaxed);
@@ -1070,17 +1094,6 @@ fn clear(
         }
         None => (visible, None),
     };
-    // The revoked attempt's place, checked here so its refund inside the
-    // bracket cannot fail.
-    if let Some(Joint {
-        association: Some((_, _, place, owner)),
-        ..
-    }) = &joint
-        && let Some(claimed) = Claimed::of(**place)
-        && place_claim::check(&hold, control, claimed, *owner).is_none()
-    {
-        return Err(Refusal::Corrupt.into());
-    }
     let nothing = Cleared {
         sequence: 0,
         removed: None,
