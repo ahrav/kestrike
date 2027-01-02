@@ -12,7 +12,8 @@
     "\nExecStartPre=+/bin/sh -c 'c=$$(/usr/sbin/chronyd -p) && [ \"$$(echo \"$$c\" | grep -i \"^maxclockerror \" | tail -n 1)\" = \"maxclockerror 50\" ] && ! echo \"$$c\" | grep -qi \"^refclock PHC \" || { echo \"chronyd runs without maxclockerror 50, or with a refclock PHC\" >&2; exit 1; }'\nExecStart=/usr/local/bin/kestrike-clockbound --max-drift-rate 50\nRestart=always\nRestartSec=1\n",
     "\nExecStartPre=+/bin/sh -c 'c=$$(/usr/sbin/chronyd -p) && [ \"$$(echo \"$$c\" | grep -i \"^maxslewrate \" | tail -n 1)\" = \"maxslewrate 100\" ] || { echo \"chronyd runs without maxslewrate 100\" >&2; exit 1; }'\n"
    ],
-   "count": {"ExecStartPre=": 5, "ExecStart=": 1}
+   "count": {"ExecStartPre=": 5, "ExecStart=": 1},
+   "order": ["\nExecStartPre=+/bin/rm -rf /run/kestrike-clock-writer\n", "grep -i \"^maxclockerror \"", "grep -i \"^maxslewrate \""]
   },
   {
    "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
