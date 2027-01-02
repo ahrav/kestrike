@@ -799,12 +799,18 @@ fn a_case_s_scratch_directory_admits_this_user_alone_under_a_checked_base() {
     }
 }
 
+/// The reading that a reader takes of a segment refreshed behind its opening. The refresh dates a write since the construction only where the construction took its first bracket, and a bracket wider than the limit is none: the reading is then `NoWriterUpdate`, whatever the writer's order. An opening that took no longer than the limit from end to end holds a bracket within it, so the helper reads through the first reader that it opened in that time. It opens five at most.
+///
+/// # Panics
+///
+/// Each of the five openings took longer than the limit, as on a host that held the thread up in each.
 #[cfg(target_arch = "aarch64")]
 fn production_reading_of_a_fresh_segment() -> Reading {
     use super::super::os::clock_ticks;
     use super::clock::PhysicalClock;
     use super::segment_v2::SegmentV2;
 
+    const BRACKET_LIMIT: u64 = 100_000_000;
     let dir = scratch_dir("segment-v2");
     let (segment, marker) = (dir.join("shm0"), dir.join("vmclock0"));
     let mut device = [0; MARKER_LEN];
@@ -812,9 +818,17 @@ fn production_reading_of_a_fresh_segment() -> Reading {
     device[16..].copy_from_slice(&MARKER.to_le_bytes());
     std::fs::write(&marker, device).unwrap();
     std::fs::write(&segment, image(SYNCED)).unwrap();
-    let mut reader = SegmentV2::open(&segment, &marker, ClockScale::UtcSmeared, 3, 100_000_000)
-        .expect("a reader on an admitted target");
-    let now = clock_ticks(libc::CLOCK_MONOTONIC).unwrap();
+    let monotonic = || clock_ticks(libc::CLOCK_MONOTONIC).unwrap();
+    let opened_in_time = |_| {
+        let began = monotonic();
+        let reader = SegmentV2::open(&segment, &marker, ClockScale::UtcSmeared, 3, BRACKET_LIMIT)
+            .expect("a reader on an admitted target");
+        (monotonic() - began <= BRACKET_LIMIT).then_some(reader)
+    };
+    let mut reader = (0..5).find_map(opened_in_time).expect(
+        "premise: one of five openings ends within the bracket limit; the host is too slow for this case, which judged no writer's order",
+    );
+    let now = monotonic();
     let fresh = Fields {
         as_of: now,
         void_after: now + 100 * NANOS_PER_SECOND,

@@ -1,6 +1,7 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use super::{DERIVED, SAMPLES, samples, scenario_lines, stored, test_lanes};
+use super::{DERIVED, SAMPLES, samples, scenario_lines, test_lanes};
 use crate::json::Value;
 use crate::selector::command::load_declared;
 use crate::selector::{judge_rows, parse_summaries};
@@ -16,16 +17,20 @@ fn declared() -> Value {
         .0
 }
 
+/// `row_ids` returns the id of each row of the inventory's test lanes, in the inventory's order.
+fn row_ids(inventory: &Value) -> Vec<String> {
+    test_lanes(inventory)
+        .into_iter()
+        .flat_map(|(_, lane)| super::lane_rows(lane).iter().map(super::row_id))
+        .collect()
+}
+
 #[test]
 fn the_samples_name_every_test_row_of_the_inventory_in_its_order() {
     let inventory = declared();
     let rows = samples(&inventory).expect("every row has sample lines");
-    let ids: Vec<String> = test_lanes(&inventory)
-        .into_iter()
-        .flat_map(|(_, lane)| super::lane_rows(lane).iter().map(super::row_id))
-        .collect();
     let named: Vec<String> = rows.iter().map(|(id, _)| id.to_string()).collect();
-    assert_eq!(named, ids);
+    assert_eq!(named, row_ids(&inventory));
     assert!(rows.iter().all(|(_, lines)| !lines.is_empty()));
 }
 
@@ -35,9 +40,12 @@ fn the_stored_rows_are_the_test_rows_less_the_two_derived_ones() {
         panic!("the sample file holds its rows");
     };
     assert_eq!(stored_rows.len(), 53);
+    let named: BTreeSet<String> = stored_rows.iter().map(|(id, _)| id.to_string()).collect();
+    let mut rows: BTreeSet<String> = row_ids(&declared()).into_iter().collect();
     for id in DERIVED {
-        assert!(stored(id).is_none(), "{id}");
+        assert!(rows.remove(id), "{id} is a test row");
     }
+    assert_eq!(named, rows);
 }
 
 #[test]
