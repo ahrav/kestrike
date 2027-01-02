@@ -298,6 +298,42 @@ fn a_pass_under_the_plant_survives() {
     assert_eq!(results(ran.report(), RUN_FENCE), ["survived"; 2]);
     assert_eq!(items(get(ran.report(), "mismatched")), &[]);
     assert_eq!(items(get(ran.report(), "no verdict")), &[]);
+    assert_eq!(strings_of(get(ran.report(), "survived")), [RUN_FENCE]);
+}
+
+/// An `unrun` row agrees with every result and its run ends 0, so the result line alone tells a
+/// weakening that the tests caught from one that a test let pass: it names the row under `survived`
+/// where both tests pass under the plant and where one of the two does, and names none where both
+/// fail as the row says. A line without that member reads the same for the three.
+#[test]
+fn the_result_line_tells_an_unnoticed_weakening_from_a_caught_one() {
+    let fixture = Fixture::new("noticed");
+    fixture.commit();
+    let (tests, fail, at) = (run_tests(), format!("fail:{RUN_FAILURE}"), run_at());
+    let caught: &[(&str, &str)] = &[("planted", &fail), ("at", &at)];
+    let both = plan(&[(&tests[0], caught), (&tests[1], caught)]);
+    let one = plan(&[(&tests[0], caught)]);
+    for (name, planned, survived) in [
+        ("caught", Some(both), "[]"),
+        ("unnoticed", None, "[\"fill-run-fence\"]"),
+        ("half", Some(one), "[\"fill-run-fence\"]"),
+    ] {
+        let ran = fixture.run_with(
+            &[RUN_FENCE],
+            Opts {
+                work: Some(fixture.work(name)),
+                plan: planned,
+                ..Opts::default()
+            },
+        );
+        assert_eq!(ran.code(), Some(0), "{name}: {}", ran.stderr);
+        let report = fixture.resolved(name).join("report.json");
+        let line = format!(
+            "{{\"report\": \"{}\", \"mismatched\": [], \"no verdict\": [], \"survived\": {survived}}}\n",
+            report.display()
+        );
+        assert_eq!(ran.stdout, line, "{name}");
+    }
 }
 
 #[test]
@@ -487,6 +523,8 @@ fn a_survives_row_agrees_only_when_its_tests_pass() {
         "{}",
         ran.stderr
     );
+    let survived = strings_of(get(ran.report(), "survived"));
+    assert_eq!(survived, Vec::<String>::new(), "the row is decided");
     let fail = format!("fail:{RUN_FAILURE}");
     let killed = fixture.run_with(
         &[RUN_FENCE],
