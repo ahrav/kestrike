@@ -114,8 +114,8 @@ thread_local! {
     static READ: RefCell<Option<Vec<u32>>> = const { RefCell::new(None) };
     /// What the engines handed each get whose step took a fragment on this thread, once a case has asked for it and until the case takes the get's record.
     static EXPOSED: RefCell<Option<Vec<Exposed>>> = const { RefCell::new(None) };
-    /// The buffer's place of each get whose step took a fragment on this thread, once a case has asked for the marks and until the case takes the get's mark.
-    static HANDED: RefCell<Option<Vec<(usize, usize)>>> = const { RefCell::new(None) };
+    /// The mark of each get whose step took a fragment on this thread, once a case has asked for the marks and until the case takes the get's mark: the place of the get's buffer, and the endpoint whose engine handed its fragments out, `None` once two takes of the get named two endpoints.
+    static HANDED: RefCell<Option<Vec<((usize, usize), Option<u32>)>>> = const { RefCell::new(None) };
 }
 
 /// What an engine handed one get, as the get's steps took it: the bytes a terminal other than `Complete` never carries.
@@ -134,9 +134,13 @@ pub(super) struct Exposed {
 #[cfg(test)]
 fn note_exposed(buffer: &[u8], endpoint: u32, bytes: &[u8]) {
     HANDED.with_borrow_mut(|marks| {
+        let Some(marks) = marks else {
+            return;
+        };
         let place = operation::place_of(buffer);
-        if let Some(marks) = marks.as_mut().filter(|marks| !marks.contains(&place)) {
-            crate::instrument::unmeasured(|| marks.push(place));
+        match marks.iter_mut().find(|(marked, _)| *marked == place) {
+            Some((_, handing)) => *handing = handing.filter(|first| *first == endpoint),
+            None => crate::instrument::unmeasured(|| marks.push((place, Some(endpoint)))),
         }
     });
     EXPOSED.with_borrow_mut(|record| {
@@ -176,7 +180,7 @@ pub(super) fn expose() -> Exposing {
     mark()
 }
 
-/// Arms one of this thread's recorders until the returned guard drops: the marks of the gets whose steps take a fragment from their engines, which [`take_handed`] reads. It arms no record of the fragments' bytes, the recorder [`take_exposed`] reads.
+/// Arms one of this thread's recorders until the returned guard drops: the marks of the gets whose steps take a fragment from their engines, each with the endpoint whose engine handed the fragments out, which [`take_handed`] reads. It arms no record of the fragments' bytes, the recorder [`take_exposed`] reads.
 #[cfg(test)]
 pub(super) fn mark() -> Exposing {
     HANDED.set(Some(Vec::new()));
@@ -189,13 +193,13 @@ pub(super) fn handed_any() -> bool {
     HANDED.with_borrow(|marks| marks.as_ref().is_some_and(|marks| !marks.is_empty()))
 }
 
-/// Takes this thread's mark of the get whose buffer `terminal` holds: whether a step of the get took a fragment from its engine, `false` too where no case asked for the marks. A case takes it while the get's terminal still holds the buffer, as it takes the get's record.
+/// Takes this thread's mark of the get whose buffer `terminal` holds: `None` where no step of the get took a fragment from an engine, and where no case asked for the marks. A mark names the endpoint whose engine handed every fragment out that the get's steps took, and names none where two takes named two endpoints. A case takes it while the get's terminal still holds the buffer, as it takes the get's record.
 #[cfg(test)]
-pub(super) fn take_handed(terminal: &Terminal) -> bool {
+pub(super) fn take_handed(terminal: &Terminal) -> Option<Option<u32>> {
     HANDED.with_borrow_mut(|marks| {
-        let Some(marks) = marks else { return false };
-        let at = marks.iter().position(|place| terminal.stands_at(*place));
-        at.map(|at| marks.swap_remove(at)).is_some()
+        let marks = marks.as_mut()?;
+        let at = (marks.iter()).position(|(place, _)| terminal.stands_at(*place))?;
+        Some(marks.swap_remove(at).1)
     })
 }
 

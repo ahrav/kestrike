@@ -43,7 +43,9 @@ pub(super) struct Handle {
 }
 
 /// A collected operation: its terminal, whether a step of a get took a
-/// fragment from its endpoint's engine, by the driver's mark, what that
+/// fragment from its endpoint's engine, by the driver's mark, the endpoint
+/// whose engine handed every such fragment out, by that mark, which names
+/// none where two takes named two endpoints, what that
 /// engine handed the get, by the driver's record of the bytes, and the
 /// outcome the engine gave the get, by the driver's record of what its
 /// step read from the engine ahead of the terminal: `None` for a get that
@@ -57,6 +59,7 @@ pub(super) struct Handle {
 pub(super) struct Decided {
     pub(super) terminal: Terminal,
     pub(super) handed: bool,
+    pub(super) handing: Option<u32>,
     pub(super) exposed: Option<Exposed>,
     pub(super) engine: Option<Fetched>,
     pub(super) unallocated: bool,
@@ -579,7 +582,8 @@ impl<'m> Clients<'m> {
                 terminal.object = None;
             }
         }
-        let handed = driver::take_handed(&terminal);
+        let mark = driver::take_handed(&terminal);
+        let (handed, handing) = (mark.is_some(), mark.flatten());
         let mut exposed = driver::take_exposed(&terminal);
         let planted = !INCOMPLETE_ALONE.get() || matches!(engine, Some(Fetched::Incomplete(_)));
         if let Some(exposed) = exposed.as_mut().filter(|_| planted && EMPTIED.get()) {
@@ -593,6 +597,7 @@ impl<'m> Clients<'m> {
         Some(Decided {
             terminal,
             handed,
+            handing,
             exposed,
             engine,
             unallocated,

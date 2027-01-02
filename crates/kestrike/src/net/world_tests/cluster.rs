@@ -2842,6 +2842,7 @@ impl<'s, 'm> Part<'s, 'm> {
         let Decided {
             terminal,
             handed,
+            handing,
             exposed,
             engine,
             unallocated,
@@ -2894,22 +2895,27 @@ impl<'s, 'm> Part<'s, 'm> {
         };
         // The owner the get is judged under, with each endpoint read at its
         // full width: the one the terminal names, where it names one; with
-        // none, the one whose engine handed the get bytes, by the driver's
-        // record of its own takes; with neither, this partition's. A
+        // none, the one whose engine handed the get its fragments, by the
+        // driver's mark of its own takes; with neither, this partition's. A
         // number that no owner of the run has names no owner, and a
         // terminal that names another endpoint than the one that handed
-        // the get its bytes names none that served it.
+        // the get its bytes names none that served it. A complete read of
+        // an object that holds a byte took a fragment, so its mark names
+        // the endpoint that handed it out: where the mark is absent, or
+        // its takes named two endpoints, no owner is shown to have served
+        // the read, whatever its terminal names. The mark stands with or
+        // without the record of the fragments' bytes.
         let named = terminal.endpoint;
-        let handing = exposed.as_ref().map(|exposed| exposed.endpoint);
+        let complete = terminal.outcome == Outcome::Complete;
         let owners = self.clients.borrow().owners();
         let owner = match (named, handing) {
+            (_, None) if complete && !terminal.bytes().is_empty() => None,
             (Some(named), Some(handing)) if named != handing => None,
             (Some(endpoint), _) | (None, Some(endpoint)) => {
                 (u8::try_from(endpoint).ok()).filter(|&owner| u32::from(owner) < owners)
             }
             (None, None) => Some(self.cell),
         };
-        let complete = terminal.outcome == Outcome::Complete;
         // The kept-lease plant asks once, behind its arming, for the key of
         // a complete read its own owner served, at the engine that read it.
         if plant == Plant::KeptLease
