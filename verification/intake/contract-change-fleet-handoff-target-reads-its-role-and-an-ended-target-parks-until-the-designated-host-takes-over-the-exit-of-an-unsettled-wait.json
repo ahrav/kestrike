@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-fleet-handoff-target-reads-its-role-and-an-ended-target-parks-until-the-designated-host-takes-over-the-exit-of-an-unsettled-wait",
+  "kind": "contract-change",
+  "changed": "One word of the invariant of fleet-handoff-target-reads-its-role-and-an-ended-target-parks-until-the-designated-host-takes-over, in the clause on the wait of the handoff's target. The old words: \"that period reads the restart role and ends Rerun(RoleChanged), and H1's next incarnation on a free tenure slot\". The new words: \"that period reads the restart role and ends Rerun(RoleUnsettled), and H1's next incarnation on a free tenure slot\". The promise is the same in size: the one ended period of that wait has one exit, and the record now gives it the name that the case compares. The record's other sentence on an exit at a changed role, H1's park that ends Rerun(RoleChanged), stands. No code, case or rule text changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record named an exit that its case does not meet. A wait ends through Settling::changed in crates/kestrike/src/host/recover.rs, which gives RoleUnsettled where the supervisor announced the run unsettled, and the fleet starts this wait so. The case net::takeover_history_tests::fleet::handoff_tests::an_admitted_transfer_s_target_reads_its_role_and_serves_through_its_lineage_arm compares Rerun(RoleUnsettled) for the one ended period of H1's wait. The case a_transfer_to_an_ended_target_parks_it_and_the_designated_host_takes_the_shard_over_warm of the same file compares Rerun(RoleChanged) for H1's park."
+  }
+}

@@ -13423,7 +13423,7 @@ fn a_refused_rerun_whose_role_read_fails_under_another_owners_record_runs_again_
 
 /// A wait's rerun exit queues its process's next incarnation once. s0's record comes to name its standby's host owner
 /// while the boot owner holds the cell, so the standby's next period reads the restart role and ends
-/// `Rerun(RoleChanged)`: the host log lists the role change, and the next incarnation is queued from that round with
+/// `Rerun(RoleUnsettled)`: the host log lists the role change, and the next incarnation is queued from that round with
 /// no loss before it. When the process is already queued after a loss, the period queues nothing: the entry keeps
 /// its round and its loss, and the host log lists no role change. The period runs one round after the round an
 /// earlier entry names, so a kept entry reads the round before its period's. Either way the period that ended the
@@ -14003,7 +14003,7 @@ fn a_rerun_exit_under_another_owners_record_queues_the_next_incarnation() {
 /// A standby's view period that ends with a rerun exit at its role read ends the process, and the host loop runs
 /// its next incarnation. s5's record is rewritten to name H1, its standby, owner at the next attempt, as a takeover
 /// whose reply H1 never read leaves it, and a witness for s5 then reaches H1's wait. The period's role read finds
-/// the restart role and ends `Rerun(RoleChanged)` with the attempt logged refused. The next round's incarnation
+/// the restart role and ends `Rerun(RoleUnsettled)` with the attempt logged refused. The next round's incarnation
 /// reads the same role and runs H1's restart of s5, which serves; in the second run H1's bump times out and the
 /// restart holds. In both runs H4's boot tenure, which still held the cell, moves to the deposed slots when H1's
 /// incarnation takes the cell: it ends `Deposed` at its next record view and counts as a withdrawal.
@@ -16601,7 +16601,7 @@ fn an_unnamed_period_whose_enrollment_write_is_lost_ends_beside_another_actor_s_
 /// from s0's volume record. Two of its view periods lose their enrollment write and end `Stopped` with the host
 /// unenrolled: its supervisor for s0 started one child at the first, and the second runs under the same child.
 /// The store then commits a version of s0's record that names host 3 owner: the next period's role read reads
-/// the restart role and the period ends `Rerun(RoleChanged)`. The host's next period does not run under the
+/// the restart role and the period ends `Rerun(RoleUnsettled)`. The host's next period does not run under the
 /// child that ended: the supervisor reads that child's end there, under the label `Rerun` and with no final
 /// status, and the period takes a start of its own from the core, with a greater incarnation and that label.
 /// That period ends the same way, and the one behind it reads its child's end and starts a third.
@@ -16940,7 +16940,7 @@ fn a_bump_released_behind_a_mark_with_no_write_back_is_taken_over_at_the_mark_s_
 /// unenrolled from s0's volume record. Its first view period loses its enrollment write and ends `Stopped`:
 /// the wait stands, and the agent's turn publishes its `Standby` status under the period's child. The store
 /// then commits a version of s0's record that names host 3 owner, and the next period reads the restart role
-/// and ends `Rerun(RoleChanged)`. That exit ends the wait with the process: the agent's turn behind it builds
+/// and ends `Rerun(RoleUnsettled)`. That exit ends the wait with the process: the agent's turn behind it builds
 /// no `Standby` status of the volume, and the supervision log gains no entry. The supervisor reads the child's
 /// end where the host next runs the process, and not at a start taken to publish a wait that ended.
 #[test]

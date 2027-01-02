@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-fleet-held-and-standby-statuses-come-from-the-owner-processes-and-a-gray-owner-is-not-nominated-the-exit-of-an-unsettled-wait",
+  "kind": "contract-change",
+  "changed": "One word of the invariant of fleet-held-and-standby-statuses-come-from-the-owner-processes-and-a-gray-owner-is-not-nominated, in the clause on the endings of a wait that end the status it published. The old words: \"or that ends Rerun(RoleChanged), leaves none of its host\". The new words: \"or that ends Rerun(RoleUnsettled), leaves none of its host\". The promise is the same in size: the clause names one exit whose period leaves no published status of its host, and it now names the one that the cases meet. The record's other sentence on an exit at a changed role, the planned handoff's target whose period ends Rerun(RoleChanged), stands. No code, case or rule text changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record named an exit that its cases do not meet at that clause. Two of them end a period at a changed role, and each compares Rerun(RoleUnsettled), since the fleet starts those waits unsettled: net::takeover_history_tests::fleet::host_tests::a_wait_that_reads_its_host_owner_queues_one_next_incarnation_and_keeps_an_earlier_one, which also compares the cell's list of published statuses with the empty one, and net::takeover_history_tests::fleet::host_tests::a_standby_period_with_a_witness_that_ends_the_process_ends_the_standby_status, which compares the cell's wait with none."
+  }
+}

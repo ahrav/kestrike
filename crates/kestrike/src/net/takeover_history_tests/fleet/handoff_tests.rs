@@ -1444,7 +1444,8 @@ fn each_handoff_witness_reads_unrun_by_its_name_when_its_evidence_is_missing() {
     }
 }
 
-/// A handoff scripts its target's `Rerun(RoleChanged)` and no other: the scripted and the planned handoff pass with
+/// A handoff scripts its target's end at a changed role, `Rerun(RoleUnsettled)` in the scripted handoff and
+/// `Rerun(RoleChanged)` in the planned one, and no other: the scripted and the planned handoff pass with
 /// the one ended period of the target's wait, and each report fails the wait-exit rule at that period once the
 /// handoff's row is gone, names another shard or another target, or is later than the period, once the row's
 /// outgoing host is a host the record's transfer did not move the shard from, a third host or the target itself, and
@@ -1587,7 +1588,8 @@ fn a_handoff_scripts_its_target_s_role_change_only_through_its_own_row_and_the_r
     );
 }
 
-/// A handoff scripts its target's `Rerun(RoleChanged)` only on evidence that its transfer committed. On H0's loss H3
+/// A handoff scripts its target's end at a changed role, `Rerun(RoleUnsettled)` in the scripted handoff and
+/// `Rerun(RoleChanged)` in the planned one, only on evidence that its transfer committed. On H0's loss H3
 /// takes s0 over from H0: s0's history holds a version naming H3 owner directly after one naming H0, and the passing
 /// report lists no handoff. With a period of H3's wait ended `Rerun(RoleChanged)`, that report fails the wait-exit
 /// rule beside a host-log row of a handoff of s0 from H0 to H3 whose transfer committed nothing, and beside a wave-log

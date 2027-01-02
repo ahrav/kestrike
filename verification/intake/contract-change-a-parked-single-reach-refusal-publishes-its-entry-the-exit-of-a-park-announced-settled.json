@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-parked-single-reach-refusal-publishes-its-entry-the-exit-of-a-park-announced-settled",
+  "kind": "contract-change",
+  "changed": "One comparison in the invariant of a-parked-single-reach-refusal-publishes-its-entry, in the clause on the roles that end its park. The old words: \"ends it with Rerun::RoleChanged as it ends every park (a-incarnation-ends-through-one-exit)\". The new words: \"ends it with Rerun::RoleChanged, as it ends every park of a run announced settled (a-incarnation-ends-through-one-exit)\". The promise is smaller: the exit is no longer said of every park, since a run announced unsettled ends such a park with Rerun::RoleUnsettled. No code, case or rule text changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The exit that the record names is the one of a run announced settled, and every run of its cases is announced so. The comparison with other parks points at the record a-incarnation-ends-through-one-exit, whose case host::incarnation::tests::a_park_waits_in_the_role_its_outcome_implies_and_judges_its_first_read_by_it compares Rerun::RoleChanged in runs announced settled, for a park that reads a standby role, for one that reads an unnamed role and for one that waited in the fresh role and reads the restart role, and whose case host::incarnation::tests::a_restart_s_request_is_handed_over_and_publishes_nothing compares Rerun::RoleUnsettled in a run announced unsettled."
+  }
+}
