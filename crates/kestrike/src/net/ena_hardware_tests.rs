@@ -39,7 +39,8 @@
 //! function ahead of its exit. The release of each of the two others stops
 //! its function, the port where it attached and else the function the
 //! environment probed. A port's stop that gives no proof asks the case's
-//! supervisor, which fails the run, and a clear that gives no proof holds
+//! supervisor on the case's own thread, where the request's panic fails
+//! the run, and a clear that gives no proof holds
 //! the release, which fails the case: either way its process exits with
 //! no proof that the function stopped. In
 //! no-IOMMU mode a process's exit is no proof that a function's DMA
@@ -97,6 +98,26 @@
 //! and whose release is held at the port's stop, where the park names the
 //! network function alone.
 //!
+//! A burst that a case builds itself, over a port the runner started or
+//! over the mock port, arms each recovery through [`recovery_watch`], under
+//! the case's [`RecoveryBound`]. A stall is said, and it ends where ending
+//! is safe. A watch asks its supervisor on the watch's own thread, while
+//! the case's thread can stand in a device call that does not return, so a
+//! panic there would end the watch's thread alone and say nothing of the
+//! case. Behind a passed recovery deadline the bound's supervisor writes
+//! one line on standard error that names the case, the recorded function
+//! and the deadline. Where the host showed the function under an IOMMU, by
+//! the reading the failed-start cases use, made ahead of the first burst,
+//! the supervisor then ends the process with status 75, which no passing
+//! case has. Where the host showed it under none, or the reading could not
+//! be made, the process stays with its memory and its lock, since its end
+//! would give back memory the function may still write: the line names
+//! the lane's own limit, `deadline` and `grace` of the case's entry in
+//! `scripts/hardware-profiles.json`, which ends the run from outside. A
+//! case whose thread comes back behind that line fails where its bound
+//! drops, so no pass stands behind a passed deadline. A request on the
+//! case's own thread panics there and fails the run.
+//!
 //! An owner case, which the hardware lane asks to close by SIGTERM, takes
 //! [`IgnoredTerm`] ahead of its start: from there to the end of its
 //! process the signal is ignored outside its serving loop, so the lane's
@@ -109,7 +130,9 @@ use std::net::Ipv4Addr;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
@@ -229,12 +252,493 @@ fn a_recovery_deadline_that_is_no_text_is_refused_by_its_word_s_name() {
     assert!(read, "the word 250: {outcome:?}");
 }
 
+/// The status a case's process ends with where a recovery of its own burst
+/// stalled past its deadline under an IOMMU. No passing case has it: libtest
+/// ends a pass with 0 and a failed case with 101.
+const STALLED: i32 = 75;
+
+/// What stands behind a passed recovery deadline of a burst the case built
+/// itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stall {
+    /// The process ends with [`STALLED`].
+    Ends,
+    /// The process stays, for the reason the variant holds.
+    Held(&'static str),
+}
+
+/// A STALL IS SAID, AND IT ENDS WHERE ENDING IS SAFE: what a watch's thread
+/// does behind a passed recovery deadline, by the reading [`protected`] gave
+/// ahead of the burst. The end of a process gives its memory back, and a
+/// function whose recovery stalled may still write it. Under an IOMMU the
+/// kernel takes the function's mappings down with the process, so the
+/// process ends. Where the host shows the function under none, or the
+/// reading could not be made, the process stays with its memory and its
+/// lock.
+fn behind_the_deadline(protected: Option<bool>) -> Stall {
+    match protected {
+        Some(true) => Stall::Ends,
+        Some(false) => Stall::Held("the host shows the function under no IOMMU"),
+        None => Stall::Held("the host gave no reading of the function's IOMMU"),
+    }
+}
+
+/// The supervisor of each recovery watch of one [`RecoveryBound`]. A watch
+/// asks it on the watch's own thread, once, behind a passed deadline, while
+/// the case's thread can stand in a device call that does not return and
+/// can hold the allocator or the lock of a standard stream there. So a
+/// request of a watch's thread allocates nothing and takes no lock: it
+/// reads its thread's identity, sets one atomic, and hands the line, which
+/// stands whole from the bound's building, to one `write` on descriptor 2.
+/// The line names the case, the function and the deadline. The request
+/// then does what [`behind_the_deadline`] decided: it ends the process
+/// through `_exit`, which runs no exit handler, since the driver's close
+/// at an exit could wait on the stalled call, or it returns with the
+/// passed deadline kept, and the process stays. A descriptor that refuses
+/// the line or takes a part of it changes neither; one whose write does
+/// not return holds the watch's thread ahead of both. A later request of
+/// another watch's thread finds the deadline kept and adds nothing. A
+/// request on the thread that built the bound, the case's own, panics as
+/// [`Unexpected`] does and fails the run there.
+struct Stalled {
+    /// The name of the thread that built the bound: libtest gives a case's thread the case's name.
+    case: String,
+    deadline: Duration,
+    stall: Stall,
+    /// What the first request of a watch's thread writes, with its line feed.
+    line: String,
+    built_on: ThreadId,
+    /// Whether a watch's thread asked.
+    passed: AtomicBool,
+}
+
+impl Supervisor for Stalled {
+    fn contain(&self) {
+        if std::thread::current().id() == self.built_on {
+            panic!("containment requested");
+        }
+        if self.passed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        // SAFETY: the pointer and the length are those of `line`, which lives as long as `self`, and the
+        // call reads that many bytes from it.
+        let _ = unsafe { libc::write(2, self.line.as_ptr().cast(), self.line.len()) };
+        if self.stall == Stall::Ends {
+            // SAFETY: `_exit` ends the process at once and returns to no caller; it runs no exit handler and
+            // no destructor, which is the end this arm asks for.
+            unsafe { libc::_exit(STALLED) }
+        }
+    }
+}
+
+/// The bound of every recovery of the bursts a case builds itself, which the
+/// case holds from ahead of its first burst to behind its last:
+/// [`recovery_watch`] gives each burst a watch over the bound's one
+/// supervisor, [`Stalled`]. The reading of the function's IOMMU is made
+/// here, on the case's thread, and handed to the supervisor as a value: a
+/// watch's thread has no time to read the host and sees no thread-local of
+/// the case's thread ([`HOST`]).
+///
+/// No pass stands behind a passed deadline. Where a watch's thread asked
+/// and the process stayed, the bound's drop panics on the case's thread,
+/// so a case whose thread came back from its call fails all the same,
+/// through the runner's own rule where it started through the runner. A
+/// drop inside an unwind adds no panic, since the case fails already and a
+/// second panic would abort ahead of the runner's reading of the function.
+pub(super) struct RecoveryBound(Arc<Stalled>);
+
+impl RecoveryBound {
+    /// The bound of the bursts over the recorded network function of
+    /// `mappings`, with [`protected`]'s reading of that function.
+    ///
+    /// # Panics
+    ///
+    /// Where the record holds no network function.
+    pub(super) fn read(mappings: &Mappings) -> Self {
+        let eni = mappings.eni.as_ref().expect("the inventory records an ENI");
+        Self::of(&eni.eni.bdf, protected(mappings))
+    }
+
+    /// The bound of the bursts over `function` with the reading `protected`,
+    /// under [`recovery_deadline`]. A burst over no recorded function, as the
+    /// mock port's, has no reading, and the process stays.
+    ///
+    /// # Panics
+    ///
+    /// As [`recovery_deadline`].
+    fn of(function: &str, protected: Option<bool>) -> Self {
+        let built_on = std::thread::current();
+        let case = built_on.name().unwrap_or("an unnamed thread").to_owned();
+        let (deadline, stall) = (recovery_deadline(), behind_the_deadline(protected));
+        let what = match stall {
+            Stall::Ends => format!(
+                "the host shows the function under an IOMMU, so the process ends here with status {STALLED}"
+            ),
+            Stall::Held(reason) => format!(
+                "{reason}, so the process stays with its memory and its lock: no IOMMU unit is shown to keep \
+                 the function off that memory, and the lane's own limit for this case, `deadline` and `grace` \
+                 of its entry in scripts/hardware-profiles.json, ends the run from outside; no pass stands \
+                 behind this line"
+            ),
+        };
+        let line = format!(
+            "recovery stalled: case {case}, function {function}: the recovery deadline of {deadline:?} \
+             passed; {what}\n"
+        );
+        Self(Arc::new(Stalled {
+            case,
+            deadline,
+            stall,
+            line,
+            built_on: built_on.id(),
+            passed: AtomicBool::new(false),
+        }))
+    }
+
+    /// The bound of a burst over the mock port, which stands on no recorded
+    /// function: no reading is made.
+    fn over_no_function() -> Self {
+        Self::of("none, a mock port", None)
+    }
+}
+
+impl Drop for RecoveryBound {
+    fn drop(&mut self) {
+        if self.0.passed.load(Ordering::Acquire) && !std::thread::panicking() {
+            panic!(
+                "{}: the recovery deadline of {:?} passed, and no pass stands behind it",
+                self.0.case, self.0.deadline
+            );
+        }
+    }
+}
+
 /// The recovery watch a burst the case builds itself arms each episode with:
-/// [`recovery_deadline`] over a supervisor that panics on containment, so
-/// the interrupted recovery loses the link and the test's link assertions
-/// fail.
-pub(super) fn recovery_watch() -> RecoveryWatch {
-    RecoveryWatch::new(recovery_deadline(), Arc::new(Unexpected))
+/// the deadline `bound` read, over `bound`'s supervisor. A stall past the
+/// deadline is said on standard error and ends the process where the
+/// reading shows that safe ([`Stalled`]); an interrupted recovery whose
+/// thread comes back loses the link, and the case fails at its bound's drop
+/// where no assertion of its own failed it first.
+pub(super) fn recovery_watch(bound: &RecoveryBound) -> RecoveryWatch {
+    RecoveryWatch::new(
+        bound.0.deadline,
+        Arc::clone(&bound.0) as Arc<dyn Supervisor>,
+    )
+}
+
+/// The function the stall cases' children name. No device stands behind it: each child is handed its reading.
+const STALL_FUNCTION: &str = "0000:00:06.0";
+/// What each stall child's line says of its function and its deadline, under a recovery deadline of 50 milliseconds.
+const STALL_SAID: &str = "function 0000:00:06.0: the recovery deadline of 50ms passed";
+/// What a stall child's first thread reports once its watch is armed.
+const ARMED: &str = "armed";
+/// How long a parent waits for a child's report, and for a child that ends by itself. Its premise is that
+/// the child's threads were scheduled inside it.
+const STARTS: Duration = Duration::from_secs(60);
+/// The bound behind a child's report that its watch is armed: inside it the line stands, and a child under
+/// an IOMMU has ended. Its premise is that the child's watch thread was scheduled inside it, which is 40
+/// of the child's deadlines long.
+const SAID: Duration = Duration::from_secs(2);
+
+/// A stall child's bound over the reading `protected`, and one watch of it, armed and reported.
+fn armed(protected: Option<bool>) -> (RecoveryBound, RecoveryWatch) {
+    crate::exact_child::child_only();
+    let bound = RecoveryBound::of(STALL_FUNCTION, protected);
+    let watch = recovery_watch(&bound);
+    assert!(watch.arm(), "premise: the watch arms");
+    crate::exact_child::report(ARMED);
+    (bound, watch)
+}
+
+/// Keeps a stall child's first thread from returning, as a device call that does not return keeps a case's.
+/// A child whose parent died ends itself after ten minutes.
+fn never_returns() -> ! {
+    let (start, stray) = (Instant::now(), Duration::from_secs(600));
+    while start.elapsed() < stray {
+        std::thread::park_timeout(stray);
+    }
+    std::process::exit(4)
+}
+
+/// Starts the child of stall case `id` under a recovery deadline of `deadline_ms`.
+fn stall_child(id: &str, deadline_ms: &str) -> crate::exact_child::ExactChild {
+    let deadline = [(
+        "KESTRIKE_RECOVERY_DEADLINE_MS",
+        std::ffi::OsStr::new(deadline_ms),
+    )];
+    crate::exact_child::ExactChild::spawn(id, &deadline).expect("the child starts")
+}
+
+/// The child of stall case `id` under a deadline of 50 milliseconds, as it stands [`SAID`] behind its report
+/// that its watch is armed: its end, or that it still ran and was killed.
+fn stalled_child(id: &str) -> crate::exact_child::Outcome {
+    let mut child = stall_child(id, "50");
+    let report = child.next_report(Instant::now() + STARTS);
+    assert_eq!(
+        report.as_deref(),
+        Some(ARMED),
+        "premise: the child armed its watch inside {STARTS:?}"
+    );
+    child.finish(Instant::now() + SAID)
+}
+
+/// The lines of `stderr` that a bound's supervisor wrote.
+fn said(stderr: &[String]) -> Vec<&str> {
+    let lines = stderr.iter().map(String::as_str);
+    lines
+        .filter(|line| line.starts_with("recovery stalled: "))
+        .collect()
+}
+
+/// Whether `stdout` holds libtest's summary of a run that passed.
+fn passed(stdout: &[String]) -> bool {
+    stdout
+        .iter()
+        .any(|line| line.starts_with("test result: ok"))
+}
+
+const ENDS: &str =
+    "net::ena_hardware_tests::a_stall_under_an_iommu_ends_the_process_from_the_watch_s_thread";
+
+/// Under the reading that shows the function under an IOMMU, a recovery
+/// deadline that passes while the case's thread does not return ends the
+/// process from the watch's thread: the child writes the one line that
+/// names the case, the function and the deadline, and exits 75 by itself,
+/// inside [`SAID`] of arming its watch, with no summary of a pass.
+///
+/// The case rejects a supervisor that panics on the watch's thread, which
+/// ends that thread alone and leaves the child running with no such line,
+/// and one that ends the process through a failed case's status.
+#[test]
+fn a_stall_under_an_iommu_ends_the_process_from_the_watch_s_thread() {
+    use crate::exact_child::{self, Outcome};
+    if exact_child::is_child(ENDS) {
+        let _armed = armed(Some(true));
+        never_returns();
+    }
+    let outcome = stalled_child(ENDS);
+    let Outcome::Failed {
+        status,
+        stdout,
+        stderr,
+    } = &outcome
+    else {
+        panic!(
+            "the child did not end by itself inside {SAID:?} of arming its watch, whose premise is that its \
+             watch thread was scheduled inside it: {outcome:?}"
+        );
+    };
+    let line = format!(
+        "recovery stalled: case {ENDS}, {STALL_SAID}; the host shows the function under an IOMMU, so the \
+         process ends here with status 75"
+    );
+    assert_eq!(
+        (status.code(), said(stderr), passed(stdout)),
+        (Some(75), vec![line.as_str()], false),
+        "{outcome:?}"
+    );
+}
+
+const STAYS: &str = "net::ena_hardware_tests::a_stall_under_no_iommu_is_said_and_the_process_stays";
+/// What the line of a process that stays says behind its reason.
+const HELD: &str = "so the process stays with its memory and its lock: no IOMMU unit is shown to keep the \
+                    function off that memory, and the lane's own limit for this case, `deadline` and `grace` \
+                    of its entry in scripts/hardware-profiles.json, ends the run from outside; no pass stands \
+                    behind this line";
+
+/// Under the reading that shows the function under no IOMMU, a recovery
+/// deadline that passes while the case's thread does not return is said
+/// and ends nothing: [`SAID`] behind arming its watch the child still runs,
+/// its standard error holds the one line, which names the case, the
+/// function, the deadline and the lane's limit, and the parent ends it.
+///
+/// The case rejects a supervisor that ends the process on this reading,
+/// which gives back memory the function may still write, and one that says
+/// nothing of the passed deadline.
+#[test]
+fn a_stall_under_no_iommu_is_said_and_the_process_stays() {
+    use crate::exact_child::{self, Outcome};
+    if exact_child::is_child(STAYS) {
+        let _armed = armed(Some(false));
+        never_returns();
+    }
+    let outcome = stalled_child(STAYS);
+    let Outcome::Stalled { stdout, stderr, .. } = &outcome else {
+        panic!("the child did not run on until its parent ended it: {outcome:?}");
+    };
+    let line = format!(
+        "recovery stalled: case {STAYS}, {STALL_SAID}; the host shows the function under no IOMMU, {HELD}"
+    );
+    assert_eq!(
+        (said(stderr), passed(stdout)),
+        (vec![line.as_str()], false),
+        "the line stands inside {SAID:?} of arming the watch, whose premise is that the child's watch thread \
+         was scheduled inside it: {outcome:?}"
+    );
+}
+
+const BACK: &str =
+    "net::ena_hardware_tests::a_thread_that_comes_back_behind_a_passed_deadline_fails_its_case";
+
+/// No pass stands behind a passed recovery deadline. The child holds one
+/// bound whose reading could not be made, arms two watches of it, as a
+/// case that builds a burst a cycle does, and comes back from its call
+/// behind both deadlines. Its disarms join each watch's thread behind its
+/// request, it drops both watches and returns from the case. The child
+/// fails with libtest's status of a failed case and no summary of a pass,
+/// and its standard error holds the line once, for two requests.
+///
+/// The case rejects a bound that keeps nothing of the request, under which
+/// the child's case returns and passes, and a supervisor that writes a line
+/// a request.
+#[test]
+fn a_thread_that_comes_back_behind_a_passed_deadline_fails_its_case() {
+    use crate::exact_child::{self, Outcome};
+    if exact_child::is_child(BACK) {
+        exact_child::child_only();
+        let bound = RecoveryBound::of(STALL_FUNCTION, None);
+        let (mut first, mut second) = (recovery_watch(&bound), recovery_watch(&bound));
+        assert!(first.arm() && second.arm(), "premise: both watches arm");
+        std::thread::sleep(2 * bound.0.deadline);
+        let expired = (first.disarm(), second.disarm());
+        assert_eq!(expired, (true, true), "premise: both deadlines passed");
+        drop((first, second));
+        return exact_child::report("back");
+    }
+    let outcome = stall_child(BACK, "50").finish(Instant::now() + STARTS);
+    let Outcome::Failed {
+        status,
+        stdout,
+        stderr,
+    } = &outcome
+    else {
+        panic!("the child's case did not fail: {outcome:?}");
+    };
+    let line = format!(
+        "recovery stalled: case {BACK}, {STALL_SAID}; the host gave no reading of the function's IOMMU, {HELD}"
+    );
+    let fails =
+        format!("{BACK}: the recovery deadline of 50ms passed, and no pass stands behind it");
+    assert_eq!(
+        (status.code(), said(stderr), passed(stdout)),
+        (Some(101), vec![line.as_str()], false),
+        "{outcome:?}"
+    );
+    assert!(
+        stdout
+            .iter()
+            .any(|line| line.ends_with("exact child: back"))
+    );
+    assert!(
+        stderr.contains(&fails),
+        "the bound's drop fails the case: {outcome:?}"
+    );
+}
+
+const UNWINDS: &str =
+    "net::ena_hardware_tests::a_case_that_unwinds_behind_a_passed_deadline_fails_by_its_own_panic";
+
+/// A case that unwinds behind a passed deadline fails by its own panic:
+/// the bound's drop inside the unwind adds none, so the child ends with
+/// libtest's status of a failed case, its standard error holds the line
+/// and the case's own words, and no signal ends it.
+///
+/// The case rejects a drop that panics inside an unwind, which aborts the
+/// process ahead of every reading a runner makes of the function.
+#[test]
+fn a_case_that_unwinds_behind_a_passed_deadline_fails_by_its_own_panic() {
+    use crate::exact_child::{self, Outcome};
+    if exact_child::is_child(UNWINDS) {
+        let (bound, mut watch) = armed(Some(false));
+        std::thread::sleep(2 * bound.0.deadline);
+        assert!(watch.disarm(), "premise: the deadline passed");
+        panic!("the case's own failure");
+    }
+    let outcome = stall_child(UNWINDS, "50").finish(Instant::now() + STARTS);
+    let Outcome::Failed { status, stderr, .. } = &outcome else {
+        panic!("the child's case did not fail by a panic of its own: {outcome:?}");
+    };
+    let line = format!(
+        "recovery stalled: case {UNWINDS}, {STALL_SAID}; the host shows the function under no IOMMU, {HELD}"
+    );
+    assert_eq!(
+        (status.code(), said(stderr)),
+        (Some(101), vec![line.as_str()]),
+        "{outcome:?}"
+    );
+    let own = |line: &String| line == "the case's own failure";
+    assert!(stderr.iter().any(own), "{outcome:?}");
+    let second = |line: &String| line.ends_with("no pass stands behind it");
+    assert!(!stderr.iter().any(second), "{outcome:?}");
+}
+
+const IN_TIME: &str =
+    "net::ena_hardware_tests::a_recovery_that_ends_inside_its_deadline_says_nothing_and_passes";
+
+/// A recovery that ends inside its deadline says nothing and ends nothing:
+/// the child arms a watch under a deadline of a minute and the reading
+/// that would end its process, disarms it, drops the watch and the bound,
+/// and passes with no line of a bound's supervisor.
+///
+/// The case rejects a supervisor that acts where a watch is dropped, and a
+/// bound whose drop fails a case with no passed deadline.
+#[test]
+fn a_recovery_that_ends_inside_its_deadline_says_nothing_and_passes() {
+    use crate::exact_child::{self, Outcome};
+    if exact_child::is_child(IN_TIME) {
+        let (bound, mut watch) = armed(Some(true));
+        assert!(
+            !watch.disarm(),
+            "premise: the episode ended inside a minute"
+        );
+        drop(watch);
+        drop(bound);
+        return exact_child::report("ended");
+    }
+    let (outcome, stderr) = stall_child(IN_TIME, "60000").finish_observed(Instant::now() + STARTS);
+    let Outcome::Completed { reports } = &outcome else {
+        panic!("the child's case did not pass: {outcome:?}");
+    };
+    assert_eq!(reports[..], [ARMED.to_owned(), "ended".to_owned()]);
+    assert_eq!(said(&stderr), Vec::<&str>::new(), "{stderr:?}");
+}
+
+/// A passed deadline ends the process under one reading alone, the one
+/// that shows the function under an IOMMU. A reading that could not be
+/// made keeps the process, as a reading of no IOMMU does: the case rejects
+/// a rule that ends the process wherever the host does not show the
+/// function under none.
+#[test]
+fn a_passed_deadline_ends_the_process_under_an_iommu_alone() {
+    let decided = [Some(true), Some(false), None].map(behind_the_deadline);
+    let held = [
+        "the host shows the function under no IOMMU",
+        "the host gave no reading of the function's IOMMU",
+    ];
+    assert_eq!(
+        decided,
+        [Stall::Ends, Stall::Held(held[0]), Stall::Held(held[1])]
+    );
+}
+
+/// A request on the thread that built the bound, the case's own, panics
+/// with the words of [`Unexpected`] and keeps no passed deadline, so the
+/// bound's drop adds nothing to it. The case rejects a supervisor that
+/// treats the case's thread as a watch's: it would write the line and
+/// return, and the request would fail no run.
+#[test]
+fn a_request_on_the_thread_that_built_the_bound_panics_there() {
+    let bound = RecoveryBound::of(STALL_FUNCTION, Some(false));
+    let asked = catch_unwind(AssertUnwindSafe(|| bound.0.contain()));
+    let words = asked.expect_err("the request panics");
+    assert_eq!(
+        words.downcast_ref::<&str>().copied(),
+        Some("containment requested")
+    );
+    assert!(
+        !bound.0.passed.load(Ordering::Acquire),
+        "no watch's thread asked"
+    );
 }
 
 thread_local! {
@@ -271,15 +775,22 @@ impl Supervisor for Recorded {
 }
 
 /// Containment the tests never expect: a request panics wherever it is
-/// made, also while its thread unwinds, and fails the run. A port dropped
-/// there ends the panic in its drop and keeps its stop unproven, so the
-/// unwind in flight reaches the shared runner's reading of the function.
+/// made, also while its thread unwinds. On the case's own thread, where a
+/// port's stop asks, the panic fails the run. A port dropped there ends the
+/// panic in its drop and keeps its stop unproven, so the unwind in flight
+/// reaches the shared runner's reading of the function.
 /// Where a request goes through the runner's supervisor on the runner's
 /// own thread, the runner records it and then holds the process unless
 /// the host shows the function under an IOMMU: the clear its own stop
 /// reads back is no proof of a reset ([`stopped_or_held`]). A watchdog's
 /// worker and the failed-start helper's own bring-up ([`started`]) stand
-/// outside that.
+/// outside that. On a watchdog's thread the panic ends that thread alone
+/// and fails no run by itself: the watchdog's owner finds the expiry at its
+/// next check and begins no further step, and the case fails where its
+/// thread comes back and an assertion of its own reads that. A thread that
+/// does not come back waits on behind the panic's message. A burst that a
+/// case builds itself therefore arms its recoveries over [`Stalled`] and
+/// not over this supervisor ([`recovery_watch`]).
 pub(crate) struct Unexpected;
 
 impl Supervisor for Unexpected {
@@ -2223,12 +2734,13 @@ fn the_outstanding_stop_schedule_holds_sources_over_the_mock_port() {
     )
     .unwrap();
     let translation = Box::leak(Box::new(Forged(iova, || true)));
+    let bound = RecoveryBound::over_no_function();
     let mut burst = Burst::new(
         port,
         wire,
         [header.state, payload_pool.state, receive.state],
         translation,
-        recovery_watch(),
+        recovery_watch(&bound),
         BATCH,
         &mut EngineBudget::unlimited(),
     )

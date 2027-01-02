@@ -101,8 +101,8 @@ use super::adapters::{ID, fills_written};
 use super::auth::KeyEntry;
 use super::client::{Client, ClientConfig, ClientMemory, GetRefused, SessionState};
 use super::ena_hardware_tests::{
-    BATCH, CLIENT_PORT, IgnoredTerm, OWNER_PORT, PATIENCE, POOLS, SPDK, Unexpected, count_apart,
-    mappings, now_us, peer, recovery_watch, reservations, served, served_alone,
+    BATCH, CLIENT_PORT, IgnoredTerm, OWNER_PORT, PATIENCE, POOLS, RecoveryBound, SPDK, Unexpected,
+    count_apart, mappings, now_us, peer, recovery_watch, reservations, served, served_alone,
 };
 use super::fetch::{FragmentLease, Outcome, Releases};
 use super::frame::Status;
@@ -797,12 +797,14 @@ fn fill_record<'s, 'a, 'm, D: Disk, T: Datagrams<'a>>(
     }
 }
 
-/// The burst logic over `port` from this host's `station` toward `stations`.
+/// The burst logic over `port` from this host's `station` toward `stations`,
+/// its recoveries under `bound`.
 fn over<'a, 'e>(
     port: EnaPort<'e>,
     (station, stations): (Station, &'a [Station]),
     pools: [&'a PacketMempool<'_>; 3],
     registration: &'a ArenaRegistration<'_>,
+    bound: &RecoveryBound,
 ) -> Burst<'a, EnaPort<'e>> {
     let wire = Wire::new(station, stations, &mut EngineBudget::unlimited()).unwrap();
     Burst::over(
@@ -810,7 +812,7 @@ fn over<'a, 'e>(
         wire,
         pools,
         registration,
-        recovery_watch(),
+        recovery_watch(bound),
         BATCH,
         &mut EngineBudget::unlimited(),
     )
@@ -1561,6 +1563,8 @@ fn fetch_from_two_owners<'e>(
     let index = client_index();
     let mut pump = Wall::new();
     let mut port = Some(transport.into_port());
+    // The one reading of the function's IOMMU, ahead of the first burst: every cycle's watch asks this bound.
+    let bound = RecoveryBound::read(mappings);
     let (mut served, mut survived, mut gone) = ([0u32; 2], [0u32; 2], [false; 2]);
     let mut first = None;
     let mut cycle = 0;
@@ -1570,7 +1574,13 @@ fn fetch_from_two_owners<'e>(
                 continue;
             }
             let releases = Releases::new(4, &mut EngineBudget::new(1 << 16)).unwrap();
-            let burst = over(port.take().unwrap(), (*local, owner), pools, registration);
+            let burst = over(
+                port.take().unwrap(),
+                (*local, owner),
+                pools,
+                registration,
+                &bound,
+            );
             let mut session = match client(index, view, &releases, Box::default(), burst, &mut pump)
             {
                 Ok(session) => session,
@@ -1634,6 +1644,8 @@ fn fetch_from_two_owners<'e>(
         survived[1 - expected] > 0,
         "the other owner served exact bytes after the first stopped"
     );
+    // A recovery deadline that passed fails the case here, with the port still this body's local.
+    drop(bound);
     port.expect("the port came back from the last cycle")
 }
 
