@@ -67,6 +67,12 @@ static SAMPLES: LazyLock<Value> =
     LazyLock::new(|| json::parse(include_str!("samples.json")).expect("the sample lines are JSON"));
 
 const FLIP: &str = "FAIL [a recovery requested a flip with no volume lost] at 1 requests";
+
+/// The hostile entry whose run fails a verdict, and that verdict: the foreign registrant's run fails
+/// `volume kept` by the flip request, and every other verdict of a hostile entry passes. The row's
+/// `hostile` table names an entry's verdicts and its credit, and not which verdict carries a `FAIL`
+/// credit, so the sample run and the form of the row's member expression both take it from here.
+const FAILED: (&str, &str) = ("foreign", "volume kept");
 const ROOTS: u32 = 16;
 
 pub(super) fn command(
@@ -246,7 +252,7 @@ fn cohort_lines(row: &Value) -> Vec<Text> {
 /// once and in the list's order, behind the count of the list's places: a run reaches a situation once,
 /// so a list that holds a name twice gives a line that counts one name more than it names. A hostile
 /// entry's line names its table's verdicts,
-/// each `pass` but the foreign registrant's `volume kept`, which carries `FLIP`.
+/// each `pass` but the one of [`FAILED`], which carries `FLIP`.
 fn scenario_lines(row: &Value) -> Result<Vec<Text>, Error> {
     let mut judged: Vec<(Text, &Value)> = Vec::new();
     if let Some(Value::Array(groups)) = at(row, &["judged"]) {
@@ -346,7 +352,7 @@ fn scenario_lines(row: &Value) -> Result<Vec<Text>, Error> {
                 let verdicts: Vec<Text> = text_list(at(entry, &["verdicts"]))
                     .iter()
                     .map(|verdict| {
-                        let word = if name == "foreign" && *verdict == "volume kept" {
+                        let word = if name == FAILED.0 && *verdict == FAILED.1 {
                             FLIP
                         } else {
                             "pass"

@@ -857,8 +857,14 @@ test on the fast tier and its members in the `fleet-scenarios` row of
 the situations it requires in the row's `judged` table, in a group with the
 scenarios that judge the same verdicts and require the same names, or, for a
 hostile entry, its profile, the verdicts it judges, its credit and the names
-of the situations it requires in the row's `hostile` table beside its alternative
-of the member expression;
+of the situations it requires in the row's `hostile` table. The row's member
+expression follows from those two tables and the row's members: it holds one
+form for each group and one for each hostile entry, and the case
+`the_member_expression_is_the_text_the_row_s_tables_give` of the selector's
+samples forms the text from the row and fails on a committed text that
+differs, so a change of a table takes the text that the case gives. The
+verdict that carries a hostile entry's `FAIL` credit stands in `FAILED` of
+`crates/kestrike-tools/src/selector/samples.rs`, since the table names none;
 the catalog is kept by hand, so a
 scenario with no entry runs in no scheduled member. The entry also changes
 the row's `witnesses`: the run counts of the count line, the name of each new
@@ -868,8 +874,11 @@ run lines, count line, situations line, digest rows and digests line from the ro
 names its scenario's list holds, the situations line with each name
 counted once for each run line that names it, and one digest row for each
 scenario the members name and for the drawn cycles, as the lane's own process prints it and under the label of each of the two fresh processes.
-Its sample run files each line under the test that prints it. A hostile entry takes its name in the exclusion list of the
-member expression's legal alternative. The lane's judges are
+Its sample run files each line under the test that prints it. The names of the hostile entries stand in a
+list ahead of the member expression's legal forms, which the fleet's case
+`the_inventory_rows_list_the_pinned_runs_and_the_swept_roots` reads from the
+text and holds to the catalog's entries of another required outcome than
+pass. The lane's judges are
 functions of the selector library: `judge_fleet_scenarios` of
 `crates/kestrike-tools/src/selector/fleet_scenarios.rs` for the
 `fleet-scenarios` row, and `judge_fleet_cycles` and `judge_fleet_cycle_set` of
@@ -1022,9 +1031,11 @@ two fresh worker processes print the root-1 digest of every entry and of the
 drawn cycles of `Config::large` (`catalog::cycles_digest`), each row of which
 the case prints again under its process's label. Every run
 is a member of that row: its member expression accepts a legal entry's line
-with credit `pass` and a hostile entry's line with its required outcome, so
-a new hostile entry, or an entry frozen as a finding with its required
-failure, takes an alternative there. The lane's
+with credit `pass`, a hostile entry's line with its required outcome, and no
+other line that begins as a run line. The form of a group or of an entry
+holds the names, the roots of their members, the profile, each verdict in
+its order with its word, the credit, the two counts and the names of the
+situations, which may stand in any order. The lane's
 `fleet-cycles` row runs `Config::large`, two zones of six hosts and 16
 shards, on roots 1 to 8: each run's root draws 16 rounds of legal fault
 episodes, and before each round and after the last the fleet samples every

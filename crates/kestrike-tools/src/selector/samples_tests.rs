@@ -445,7 +445,7 @@ fn a_name_counts_once_for_each_place_of_its_scenario_s_list_on_a_legal_and_a_hos
 /// run line named what it reached, gives the judge no run line: each is a scenario line outside the
 /// form, the count line's runs stand on no line, and each name of the situations line stands in no
 /// place of a run line. The row's verdict on that run gives no credit: the member expression takes no
-/// line of it as a member, and the judge's reasons follow the three of the members.
+/// line of it, so each member is skipped, and the judge's reasons follow that one of the members.
 #[test]
 fn a_run_whose_lines_hold_no_bracketed_field_is_read_as_no_run_line_and_earns_no_credit() {
     let (row, mut lines) = fleet_sample();
@@ -481,11 +481,7 @@ fn a_run_whose_lines_hold_no_bracketed_field_is_read_as_no_run_line_and_earns_no
     let inventory = declared();
     let (credited, found) = fleet_verdict(long_run_lane(&inventory), &two_tests(&swept, &own));
     assert!(!credited);
-    let members = [
-        "skipped members ['",
-        "unexpected members ['",
-        "repeated members ['",
-    ];
+    let members = ["skipped members ['"];
     assert_eq!(found.len(), members.len() + expected.len());
     for (reason, start) in found.iter().zip(members) {
         assert!(reason.starts_with(start), "no reason of {start}");
@@ -1251,9 +1247,8 @@ fn the_sample_run_files_each_fleet_line_under_its_test_and_one_row_moved_is_refu
 
 /// The row's member expression takes a run line's bracketed field in the form the judge reads and in
 /// no other: no name, or names joined by a comma and a blank. A line whose field reads `[a,b]` or
-/// `[, ]` is outside the judge's form, and the member expression takes it for no member either: it
-/// reads the scenario's bare name on it, so the member of that run is skipped. The judge's reasons
-/// follow the two of the members.
+/// `[, ]` is outside the judge's form, and the member expression takes no such line, so the member
+/// of that run is skipped. The judge's reasons follow that one of the members.
 #[test]
 fn the_member_expression_takes_the_bracketed_field_in_the_judge_s_form_alone() {
     let inventory = declared();
@@ -1275,7 +1270,6 @@ fn the_member_expression_takes_the_bracketed_field_in_the_judge_s_form_alone() {
             .partition(|line| line.starts_with(&unlabelled));
         let mut expected = vec![
             "skipped members ['handoff root 2']".to_owned(),
-            "unexpected members ['handoff']".to_owned(),
             "1 scenario lines are outside the run line's form".to_owned(),
             "the count line names 1920 legal and 80 hostile runs, the lines 1919 and 80".to_owned(),
         ];
@@ -1291,6 +1285,486 @@ fn the_member_expression_takes_the_bracketed_field_in_the_judge_s_form_alone() {
             "[{field}]"
         );
     }
+}
+
+/// `text` as a form of the member expression writes a text of the row's tables: with a backslash
+/// ahead of each of `. [ ] { }`, which the matcher reads as that character.
+///
+/// # Panics
+///
+/// For a text that holds another character of the matcher's grammar, which no form writes.
+fn escaped(text: &Text) -> String {
+    let mut written = String::new();
+    for code in text.to_string().chars() {
+        match code {
+            '.' | '[' | ']' | '{' | '}' => written.extend(['\\', code]),
+            '\\' | '^' | '$' | '(' | ')' | '|' | '*' | '+' | '?' => {
+                panic!("the table's text {text} holds {code}, which no form writes")
+            }
+            code => written.push(code),
+        }
+    }
+    written
+}
+
+/// One alternative, or a group of several.
+fn alternation(items: &[String]) -> String {
+    match items {
+        [one] => one.clone(),
+        items => format!("(?:{})", items.join("|")),
+    }
+}
+
+/// The form of one group of `judged` or of one entry of `hostile`: the names, ` root ` and the
+/// digits of the members of those names, and a lookahead that holds the profile, each verdict with
+/// its word in the table's order, the credit, the two counts, the situations and the identity. The
+/// situations stand free of their order, as the judge holds them: no name, the one name, or for more
+/// one lookahead a name, which holds the name as a whole item of the bracketed field, ahead of as
+/// many items as the list holds.
+///
+/// # Panics
+///
+/// For names whose members differ in their roots, which one form does not write.
+fn form(
+    members: &[Text],
+    names: &[Text],
+    profile: &str,
+    verdicts: &[String],
+    credit: &str,
+    situations: &[Text],
+) -> String {
+    let roots_of = |name: &Text| -> Vec<String> {
+        let start = format!("{name} root ");
+        let roots = members.iter().map(ToString::to_string);
+        roots
+            .filter_map(|member| member.strip_prefix(&start).map(str::to_owned))
+            .collect()
+    };
+    let roots = roots_of(&names[0]);
+    for name in names {
+        assert_eq!(roots_of(name), roots, "{name}");
+    }
+    let named: Vec<String> = situations.iter().map(escaped).collect();
+    let field = match named.as_slice() {
+        [] => r"\[\]".to_owned(),
+        [one] => format!(r"\[{one}\]"),
+        names => {
+            let each: String = names
+                .iter()
+                .map(|name| format!(r"(?=(?:[a-z0-9-]+, )*{name}(?:, [a-z0-9-]+)*\])"))
+                .collect();
+            let more = names.len() - 1;
+            format!(r"\[{each}[a-z0-9-]+(?:, [a-z0-9-]+){{{more}}}\]")
+        }
+    };
+    let names: Vec<String> = names.iter().map(escaped).collect();
+    let count = situations.len();
+    format!(
+        "{} root {}(?= profile {profile}: {}; credit {credit}; situations {count} of {count} {field}; identity [0-9a-f]{{16}}$)",
+        alternation(&names),
+        alternation(&roots),
+        verdicts.join("; "),
+    )
+}
+
+/// The member expression that the tables of `row`, the `fleet-scenarios` row, give: one form for
+/// each group of `judged`, in the table's order, behind a lookahead that leaves out the names of the
+/// `hostile` table, which the fleet's own case reads from the text, and one form for each entry of
+/// `hostile`. A group's line stands under profile `legal`, with each verdict of the group passed and
+/// with credit `pass`. An entry's line stands under the entry's profile and credit, with each verdict
+/// passed but the one that [`FAILED`](super::FAILED) names for the entry, which carries the credit.
+fn member_of_the_tables(row: &Value) -> String {
+    let members = super::text_list(super::at(row, &["members"]));
+    let Some(Value::Array(groups)) = super::at(row, &["judged"]) else {
+        panic!("the judged table");
+    };
+    let Some(Value::Object(hostile)) = super::at(row, &["hostile"]) else {
+        panic!("the hostile table");
+    };
+    let listed = |holder: &Value, key: &str| super::text_list(super::at(holder, &[key]));
+    let legal: Vec<String> = groups
+        .iter()
+        .map(|group| {
+            let verdicts: Vec<String> = listed(group, "verdicts")
+                .iter()
+                .map(|verdict| format!("{} pass", escaped(verdict)))
+                .collect();
+            let names = listed(group, "scenarios");
+            let situations = listed(group, "situations");
+            form(&members, &names, "legal", &verdicts, "pass", &situations)
+        })
+        .collect();
+    let text_of = |entry: &Value, key: &str| match super::at(entry, &[key]) {
+        Some(Value::String(text)) => escaped(text),
+        other => panic!("the entry's {key}, not {other:?}"),
+    };
+    let mut excluded = Vec::new();
+    let mut unpassed = Vec::new();
+    for (name, entry) in hostile.iter() {
+        let credit = text_of(entry, "credit");
+        let (failed_of, failed) = super::FAILED;
+        let fails = *name == failed_of;
+        assert_eq!(fails, credit.starts_with("FAIL "), "{name}");
+        let verdicts: Vec<String> = listed(entry, "verdicts")
+            .iter()
+            .map(|verdict| match fails && *verdict == failed {
+                true => format!("{} {credit}", escaped(verdict)),
+                false => format!("{} pass", escaped(verdict)),
+            })
+            .collect();
+        assert_eq!(
+            verdicts
+                .iter()
+                .filter(|verdict| !verdict.ends_with(" pass"))
+                .count(),
+            usize::from(fails),
+            "{name}"
+        );
+        let profile = text_of(entry, "profile");
+        let situations = listed(entry, "situations");
+        let names = [name.clone()];
+        unpassed.push(form(
+            &members,
+            &names,
+            &profile,
+            &verdicts,
+            &credit,
+            &situations,
+        ));
+        excluded.push(escaped(name));
+    }
+    format!(
+        "^fleet: scenario ((?!(?:{}) root )(?:{})|{})",
+        excluded.join("|"),
+        legal.join("|"),
+        unpassed.join("|")
+    )
+}
+
+/// The row's member expression is the text its own tables give: the committed `member` equals
+/// [`member_of_the_tables`] of the committed `judged`, `hostile` and `members`. It holds one form
+/// for each of the 63 groups and of the 5 entries, and no alternative that takes another line.
+#[test]
+fn the_member_expression_is_the_text_the_row_s_tables_give() {
+    let (row, _) = fleet_sample();
+    let Some(Value::String(member)) = super::at(&row, &["member"]) else {
+        panic!("the member expression");
+    };
+    let formed = member_of_the_tables(&row);
+    assert_eq!(member.to_string(), formed);
+    assert_eq!(formed.matches("; identity [0-9a-f]{16}$)").count(), 63 + 5);
+    assert!(!formed.contains(r"\S"));
+}
+
+/// The member expression takes each member line of the row's sample run, which stands in the
+/// tables' own words, as its member: the search of each of the 2,000 run lines ends inside the
+/// matcher's bound of steps with group 1 on the scenario and the root, and the names it takes are
+/// the row's members, each once and in their order.
+#[test]
+fn the_member_expression_takes_each_member_line_of_the_sample_run_inside_the_bound() {
+    let (row, lines) = fleet_sample();
+    let Some(Value::String(member)) = super::at(&row, &["member"]) else {
+        panic!("the member expression");
+    };
+    let pattern = member.to_str().expect("an expression of scalar values");
+    let pattern = crate::selector::Pattern::compile(pattern).expect("the expression compiles");
+    let start = Text::from("fleet: scenario ");
+    let mut taken = Vec::new();
+    for line in lines.iter().filter(|line| line.starts_with(&start)) {
+        let line = line.to_str().expect("a line of scalar values");
+        let found = pattern.search(line).expect("a search inside the bound");
+        let found = found.unwrap_or_else(|| panic!("the expression takes {line}"));
+        match found.group() {
+            crate::selector::Group::Set { text, .. } => taken.push(Text::from(text.as_str())),
+            other => panic!("group 1 of {line}, not {other:?}"),
+        }
+    }
+    assert_eq!(taken.len(), 2000);
+    assert_eq!(taken, super::text_list(super::at(&row, &["members"])));
+}
+
+/// A run line on which the member expression's search passes the matcher's bound of steps is
+/// credited by no rule: the judge gives a fault that names the expression and the bound, and no
+/// verdict. The line is one of `zone-paused`, which requires six situations: its bracketed field
+/// names five of the six and then one name 400,000 times, so each of the form's lookaheads walks the
+/// whole field and the search passes the bound before the sixth fails.
+#[test]
+fn a_run_line_whose_search_passes_the_matcher_s_bound_is_a_fault_and_no_verdict() {
+    let (lane, mut swept, own) = scenarios_lane();
+    let start = Text::from("fleet: scenario zone-paused root 1 ");
+    let at = swept.iter().position(|line| line.starts_with(&start));
+    let at = at.expect("the run line");
+    let [front, observed, identity] = run_parts(&swept[at]);
+    let (counts, names) = observed.split_once(" [").expect("the names");
+    let names: Vec<&str> = names.trim_end_matches(']').split(", ").collect();
+    assert_eq!(names.len(), 6);
+    let mut field = names[..5].join(", ");
+    field.push_str(&", a".repeat(400_000));
+    swept[at] = Text::from(format!(
+        "{front}; situations {counts} [{field}]; identity {identity}"
+    ));
+    let text = two_tests(&swept, &own);
+    let summaries = crate::selector::parse_summaries(&text).expect("the run's summaries read");
+    let judged = crate::selector::judge_rows(&top(), &lane, &text, &summaries);
+    let Err(crate::selector::Error::Fault(sentence)) = judged else {
+        panic!("a fault, not {judged:?}");
+    };
+    let sentence = sentence.to_string();
+    assert!(
+        sentence.starts_with(
+            "the judge cannot search with the pattern '^fleet: scenario ((?!(?:foreign|"
+        ),
+        "{}",
+        &sentence[..80]
+    );
+    let bound = crate::selector::MAX_STEPS;
+    assert!(
+        sentence.ends_with(&format!(": the search took more than {bound} steps")),
+        "{}",
+        &sentence[sentence.len() - 80..]
+    );
+}
+
+/// The run of the row's two tests in which `change` has edited the sweep's lines: whether the row is
+/// credited, and its reasons.
+fn swept_verdict(change: impl FnOnce(&mut Vec<Text>)) -> (bool, Vec<String>) {
+    let (lane, mut swept, own) = scenarios_lane();
+    change(&mut swept);
+    fleet_verdict(&lane, &two_tests(&swept, &own))
+}
+
+/// Writes `new` in place of `old` in the run line of `scenario` on `root`.
+fn rewrite_run(lines: &mut [Text], scenario: &str, root: u32, old: &str, new: &str) {
+    let start = Text::from(format!("fleet: scenario {scenario} root {root} "));
+    let found = lines.iter().position(|line| line.starts_with(&start));
+    let at = found.expect("the run line");
+    let line = lines[at].to_string();
+    assert!(line.contains(old), "{line} holds {old}");
+    lines[at] = Text::from(line.replacen(old, new, 1));
+}
+
+/// The member expression takes a legal entry's line, a hostile entry's line and no other line that
+/// begins as a run line, and each such other line turns the run away by a reason of the judge: the
+/// member whose line it stands for is skipped, or the fleet judge refuses the line, or both. Each
+/// run below is the row's sample run with one line changed, added or moved.
+#[test]
+fn a_line_that_begins_as_a_run_line_and_is_no_member_s_line_turns_the_run_away() {
+    let skipped = |member: &str| format!("skipped members ['{member}']");
+    let refused = |reasons: &[String]| (false, reasons.to_vec());
+    // The foreign registrant's failure at another count of requests than its entry's credit.
+    let requests = swept_verdict(|lines| {
+        for _ in 0..2 {
+            rewrite_run(lines, "foreign", 1, "at 1 requests", "at 2 requests");
+        }
+    });
+    let flip = "FAIL [a recovery requested a flip with no volume lost]";
+    assert_eq!(
+        requests,
+        refused(&[
+            skipped("foreign root 1"),
+            format!(
+                "foreign root 1 ends in credit {flip} at 2 requests under hostile:foreign-registrant, not its required outcome"
+            ),
+        ])
+    );
+    // The foreign registrant's failure on another verdict than the one its workspace test asserts.
+    let verdict = swept_verdict(|lines| {
+        let failed = format!("volume kept {flip} at 1 requests; retained set pass");
+        let moved = format!("volume kept pass; retained set {flip} at 1 requests");
+        rewrite_run(lines, "foreign", 1, &failed, &moved);
+    });
+    assert_eq!(verdict, refused(&[skipped("foreign root 1")]));
+    // A store-kill run with a verdict that did not pass.
+    let unrun = swept_verdict(|lines| {
+        rewrite_run(
+            lines,
+            "page-regressed",
+            1,
+            "volume kept pass",
+            "volume kept unrun [why]",
+        );
+    });
+    assert_eq!(unrun, refused(&[skipped("page-regressed root 1")]));
+    // A legal run with two verdicts in each other's places.
+    let order = swept_verdict(|lines| {
+        let (first, second) = ("one owner per tenure pass", "retained set pass");
+        rewrite_run(
+            lines,
+            "handoff",
+            2,
+            &format!("{first}; {second}"),
+            &format!("{second}; {first}"),
+        );
+    });
+    assert_eq!(
+        order,
+        refused(&[
+            skipped("handoff root 2"),
+            "handoff root 2 judges ['retained set', 'one owner per tenure', 'settle or blocker', 'host share'] of 2 situations, the row ['one owner per tenure', 'retained set', 'settle or blocker', 'host share'] of 2".to_owned(),
+        ])
+    );
+    // A legal run that ends in another credit than pass.
+    let credit = swept_verdict(|lines| {
+        rewrite_run(
+            lines,
+            "handoff",
+            2,
+            "credit pass",
+            "credit inconclusive [why]",
+        );
+    });
+    assert_eq!(credit, refused(&[skipped("handoff root 2")]));
+    // A root in other digits than its member's.
+    let root = swept_verdict(|lines| rewrite_run(lines, "handoff", 2, "root 2 ", "root 02 "));
+    assert_eq!(root, refused(&[skipped("handoff root 2")]));
+    // A legal run of a scenario that no group names, beside every member's line.
+    let unnamed = swept_verdict(|lines| {
+        lines.insert(0, Text::from("fleet: scenario nosuch root 1 profile legal: one owner per tenure pass; credit pass; situations 0 of 0 []; identity f1f1f1f1f1f1f1f1"));
+    });
+    assert_eq!(
+        unnamed,
+        refused(&[
+            "nosuch root 1 is no legal scenario of the row".to_owned(),
+            "the count line names 1920 legal and 80 hostile runs, the lines 1921 and 80".to_owned(),
+        ])
+    );
+    // A line that begins as a run line and holds no run line's form, beside every member's line.
+    let formless = swept_verdict(|lines| lines.insert(0, Text::from("fleet: scenario handoff")));
+    assert_eq!(
+        formless,
+        refused(&["1 scenario lines are outside the run line's form".to_owned()])
+    );
+    // A hostile entry's name under the legal profile, which the list ahead of the legal forms and
+    // the groups' names both leave out.
+    let legal = swept_verdict(|lines| {
+        let start = Text::from("fleet: scenario foreign root 1 ");
+        let at = lines.iter().position(|line| line.starts_with(&start));
+        lines[at.expect("the run line")] = Text::from(
+            "fleet: scenario foreign root 1 profile legal: one owner per tenure pass; credit pass; situations 1 of 1 [retirement-requested]; identity f1f1f1f1f1f1f1f1",
+        );
+    });
+    assert_eq!(
+        legal,
+        refused(&[
+            skipped("foreign root 1"),
+            "foreign root 1 is no legal scenario of the row".to_owned(),
+            "the count line names 1920 legal and 80 hostile runs, the lines 1921 and 79".to_owned(),
+            "79 hostile runs, [] among those repeated or outside roots 1 to 16, where the row's hostile scenarios need 80".to_owned(),
+        ])
+    );
+    // A legal entry's line under a hostile profile.
+    let hostile = swept_verdict(|lines| {
+        rewrite_run(
+            lines,
+            "handoff",
+            2,
+            "profile legal",
+            "profile hostile:store-kill",
+        );
+    });
+    assert_eq!(
+        hostile,
+        refused(&[
+            skipped("handoff root 2"),
+            "handoff root 2 ends in credit pass under hostile:store-kill, not its required outcome".to_owned(),
+            "the count line names 1920 legal and 80 hostile runs, the lines 1919 and 81".to_owned(),
+            "81 hostile runs, [('handoff', 2)] among those repeated or outside roots 1 to 16, where the row's hostile scenarios need 80".to_owned(),
+        ])
+    );
+    // The counts of the situations line, which the rows below move.
+    let (_, sample) = fleet_sample();
+    let counted = |name: &str, runs: i64| {
+        let items = situation_items(&sample);
+        let (_, count) = items
+            .iter()
+            .find(|(held, _)| held == name)
+            .expect("the name");
+        let reached = i64::from(*count) + runs;
+        format!("the situations line counts {count} of {name}, {reached} runs reach it")
+    };
+    // A run that reached fewer situations than its scenario requires.
+    let fewer = swept_verdict(|lines| {
+        let all = "situations 2 of 2 [handoff-committed, target-lineage-served]";
+        rewrite_run(
+            lines,
+            "handoff",
+            2,
+            all,
+            "situations 1 of 2 [handoff-committed]",
+        );
+    });
+    assert_eq!(
+        fewer,
+        refused(&[
+            skipped("handoff root 2"),
+            "handoff root 2 reached 1 of 2 situations".to_owned(),
+            counted("target-lineage-served", -1),
+        ])
+    );
+    // A run that names one of its situations twice in the place of the other.
+    let twice = swept_verdict(|lines| {
+        name_run(
+            lines,
+            "handoff",
+            2,
+            &["handoff-committed", "handoff-committed"],
+        );
+    });
+    assert_eq!(
+        twice,
+        refused(&[
+            skipped("handoff root 2"),
+            "handoff root 2 reaches ['handoff-committed', 'handoff-committed'], the row names ['handoff-committed', 'target-lineage-served'] for its scenario".to_owned(),
+            counted("handoff-committed", 1),
+            counted("target-lineage-served", -1),
+        ])
+    );
+    // A member's line once more, and a line of its form on a root that no member has.
+    let repeated = swept_verdict(|lines| {
+        let start = Text::from("fleet: scenario restarts-six root 1 ");
+        let line = lines.iter().find(|line| line.starts_with(&start));
+        let line = line.expect("the run line").clone();
+        lines.insert(0, line);
+    });
+    let one_more = "the count line names 1920 legal and 80 hostile runs, the lines 1921 and 80";
+    assert_eq!(
+        repeated,
+        refused(&[
+            "repeated members ['restarts-six root 1']".to_owned(),
+            one_more.to_owned(),
+        ])
+    );
+    let rootless = swept_verdict(|lines| {
+        let start = Text::from("fleet: scenario restarts-six root 1 ");
+        let line = lines.iter().find(|line| line.starts_with(&start));
+        let line = line.expect("the run line").to_string();
+        lines.insert(0, Text::from(line.replacen("root 1 ", "root 17 ", 1)));
+    });
+    assert_eq!(rootless, refused(&[one_more.to_owned()]));
+    // A member's line in the output of the digest case: the expression takes it, since the member
+    // rule searches the joined lines of the row's tests, and the fleet judge refuses its printer.
+    let (lane, mut swept, mut own) = scenarios_lane();
+    let start = Text::from("fleet: scenario restarts-six root 1 ");
+    let at = swept.iter().position(|line| line.starts_with(&start));
+    own.insert(0, swept.remove(at.expect("the run line")));
+    assert_eq!(
+        fleet_verdict(&lane, &two_tests(&swept, &own)),
+        refused(&[
+            "the count line names 1920 legal and 80 hostile runs, the lines 1919 and 80".to_owned(),
+            format!("{DIGEST_TEST} prints 1 lines that {SWEEP_TEST} prints"),
+        ])
+    );
+    // The names of a run's situations in another order are the member's line: the judge holds no
+    // order, and neither does the expression.
+    let reordered = swept_verdict(|lines| {
+        name_run(
+            lines,
+            "handoff",
+            2,
+            &["target-lineage-served", "handoff-committed"],
+        );
+    });
+    assert_eq!(reordered, (true, Vec::new()));
 }
 
 /// The verdict of the row `id` of `lane` on the run `text`: whether the row is credited, and its
