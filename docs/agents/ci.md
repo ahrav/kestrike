@@ -6926,7 +6926,8 @@ makes that directory too, with the same mode. So on a host whose lanes run
 under a umask of 002, run
 `chmod go-w "$HOME/.cache" "$HOME/.cache/kestrike-target"` once after that
 build. The cases of `spdk-sys` that take their directory from `scratch` of
-`crates/spdk-sys/src/generators_tests.rs` judge every directory from `/` down
+`crates/spdk-sys/src/generators_tests.rs`, or the build's output directory from
+`judged_output` of that file, judge every directory from `/` down
 to the build's output directory and change no mode, so a host runs the lanes
 that build that crate's tests under a umask that clears 022. The umask governs
 the directories that Cargo makes from then on, so a host that built under a

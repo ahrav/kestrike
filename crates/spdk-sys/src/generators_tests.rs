@@ -45,9 +45,10 @@ pub(crate) fn judged_output() -> &'static Path {
 /// returns it: it is one call of [`scratch_under`] with a cell of its own and `OUT_DIR`. The
 /// process's first call passes `OUT_DIR` to [`judgment`] and the cell keeps the result, and every
 /// call panics with a refusal that result holds, so no case takes a directory from this helper
-/// below a root that the rule refuses. This helper judges the output directory once a process: a
-/// directory whose owner or mode changes behind its first call is not judged again. `case` is one
-/// fragment of a file's name: [`made`] refuses one that holds `/`.
+/// below a root that the rule refuses. A case that writes below `OUT_DIR` with no call of this
+/// helper or of [`judged_output`] stands under no judgment. This helper judges the output
+/// directory once a process: a directory whose owner or mode changes behind its first call is not
+/// judged again. `case` is one fragment of a file's name: [`made`] refuses one that holds `/`.
 ///
 /// A case of this crate that takes a tree or a scratch directory therefore runs only where every
 /// directory from `/` to the resolved output directory belongs to the run's user or to root and
@@ -540,9 +541,11 @@ const CHILD_CASE: &str = "generators_tests::a_scratch_child_takes_a_directory_an
 /// `stx_gid` are the sixth and seventh `u32` of the kernel's `struct statx`, and `stx_mode` is
 /// its fifteenth `u16`.
 ///
-/// Its `posix_spawnp` and `execvp`, by which the standard library's `Command` starts a program,
-/// append the program as a line to the file that `SPDK_SYS_SCRATCH_STARTS` names and then call the
-/// C library's. A started program inherits the library, so the file holds its starts as well.
+/// Its `posix_spawnp` and `execvp` append the program that they start as a line to the file that
+/// `SPDK_SYS_SCRATCH_STARTS` names and then call the C library's. A start by another function of
+/// the C library leaves no line; the case of a child that is refused behind a compile and a run
+/// shows that the starts of `Command` leave one. A started program that keeps the environment and
+/// the working directory loads the library too, so the file then holds its starts as well.
 const ANSWERED: &str = r#"
 use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 use std::io::Write;
@@ -930,8 +933,8 @@ fn output_reads(dir: &Path) -> Vec<String> {
 }
 
 /// The two functions that judge `OUT_DIR` read it once each, and no other line below `src` holds a
-/// read that [`output_reads`] finds: every other place of the crate's cases takes the output
-/// directory behind a judgment.
+/// read that [`output_reads`] finds. A read in another form, as one by a constant that holds the
+/// variable's name, passes unseen.
 #[test]
 fn the_helper_s_file_alone_reads_the_output_directory() {
     assert_eq!(
