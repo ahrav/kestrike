@@ -2231,13 +2231,10 @@ unit. `{oncall}` runs this and `{approver}` approves it. Take it only where `{ho
 for this zone, the first file's, and `directory_held` of the unit's own document reads the version and the SHA-256 of
 that install. In every other case escalate.
 
-1. Take the word that gives its responder the zone's start, and make the read of the zone's other units under that
-   word, as [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) rules ahead of each start:
-   item 4's start is one that a responder issues, and nothing but the exchange of the file asks for this item's stop,
-   so the word stands ahead of it. The deployment's record names this unit as the zone's first, and where that
-   record holds no earlier word for the zone, this word is its first, with the census that step 3 puts ahead of a
-   record's first word. Where no word comes, or that read shows no answer, go no further and stop nothing: the unit
-   runs on over the first file, and the matter goes to `{escalation_owner}`. Then stop the unit
+1. Item 4's start goes only as [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) rules
+   for a zone's start, ahead of this item's stop, which nothing but the exchange of the file asks for: where that rule
+   gives no start, go no further and stop nothing; the unit runs on over the first file, and the matter goes to
+   `{escalation_owner}`. Then stop the unit
    (`sudo systemctl stop kestrike-reconciler`) and read `ActiveState=inactive`. The zone has no loop until
    step 4, so a shard whose owner fails meanwhile waits for it.
 2. Run part 1. Then put the wrong file aside, under a name that is free:
@@ -2246,7 +2243,7 @@ that install. In every other case escalate.
 3. Go by [the first file's rule](#the-zones-first-file) with the right file, whose `version` is one above the wrong
    file's. Its condition on `status.json` is unmet here, since the first run wrote one, and this section stands in its
    place. Run no `init`: the state directory keeps its watermark.
-4. Under that word, start the unit (`sudo systemctl start kestrike-reconciler`). The road ends at the journal's line
+4. By that rule, start the unit (`sudo systemctl start kestrike-reconciler`). The road ends at the journal's line
    ``directory file <path>: admitted version <n> as this run's first directory`` under the start's `InvocationID` and
    at a document whose `run.invocation` is that ID. Until the new run publishes, `status.json` is the first run's. A
    start that ends with an error goes to

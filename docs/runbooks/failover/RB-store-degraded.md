@@ -1005,13 +1005,15 @@ them.
   R1's evidence and step 3's evidence, including the records of checked starts. Require each outstanding run's reply
   to show its recorded `TableId` before the enable and the start. Omit the check for earlier runs only when those
   records account for them and show no outstanding return. This rollback still requires `describe-table` to show the
-  `TableId` it recorded. Neither the enable nor the start of this return goes without the word that gives its
-  responder the zone's start, and the read of the zone's other units under that word, as
-  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) rules ahead of each start.
+  `TableId` it recorded. The enable and the start of this return go only as
+  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) rules for a zone's start, ahead of
+  the enable.
   Decide the return from the table, jobs, state and exit records before either act. If the
-  table check refuses, if no word is given or the read of the zone's other units shows no answer, or if a start owed by the saved state is refused for an exit, an unread outcome or a unit not
+  table check refuses, if that rule gives this return no start, or if a start owed by the saved state is refused for
+  an exit, an unread outcome or a unit not
   shown stopped, enable nothing and start nothing. Under this run's written hold, confirm `disabled`, using the
-  Action's disable, sync and read-back if needed. Refer a table refusal, a word that is not given and a read with no answer as step 3 states, and a refused stop outcome to
+  Action's disable, sync and read-back if needed. Refer a table refusal and a start that that rule does not give as
+  step 3 states, and a refused stop outcome to
   `{escalation_store}`. Record the prior setting, the reason, the escalation and both actual words with `left` when
   neither return act was made. If disablement or the end is not established, keep the hold and escalate; do not claim
   an unread state. A deliberately inactive unit's return to its known boot setting is not a refused start. For an

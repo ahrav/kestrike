@@ -387,7 +387,11 @@
   unit's lock, behind the read of its holds and behind the wait, which counts from the changes of `{config}` and
   of its parent directories as they stand. Where removing the field is not enough, the proposed file sets the
   explicit value.
-  If new documents are known to have stopped arriving since the Target proof, do not give the raise's restart, even
+  The restart of this step, and each start and each restart of its put-back, goes only as
+  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) rules for a zone's start, the
+  restart ahead of the rename over `{config}`: where that rule gives no start, rename nothing over `{config}`, restart
+  nothing and start nothing, and remove the proposed file. If new documents are known to have stopped arriving since
+  the Target proof, do not give the raise's restart, even
   where the holds are clear and the state and `InvocationID` match. Before the rename, remove the proposed file if one
   was made. After the rename, identify this pass's install, put the kept copy back under the unit's lock and show
   `{config}` equal to it. If that cannot be shown, escalate to `{escalation_owner}` and do not call the raise
@@ -416,13 +420,7 @@
   put-back, its releases and its escalation. For
   `active` under another `InvocationID`, give no restart and escalate to `{escalation_owner}`. A start after a rename
   may have loaded the edit; in the no-proposal form a start may already have taken the directory's current shard count
-  from the unchanged configuration. Do not treat the different active run as stopped or the raise as withdrawn. The
-  restart of this step, and each start and each restart of its put-back, is a start that a responder issues: it takes
-  the word that gives its responder the zone's start, and the read of the zone's other units under that word, as
-  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) rules ahead of each start. This
-  step takes that word and that read ahead of the rename over `{config}`: where no word is given, or that read
-  shows no answer, rename nothing over `{config}`, restart nothing and start nothing, and remove the proposed
-  file. Where
+  from the unchanged configuration. Do not treat the different active run as stopped or the raise as withdrawn. Where
   that reply reads `inactive` or `failed`, with or without a rename, give no restart and no start here: take the
   Deviation's case that opens "The unit is inactive or failed before the restart", which holds the put-back, the
   releases, the record and the referral. Only behind the matching `active` reply, and a count that reads 0 with

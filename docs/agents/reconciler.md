@@ -8,12 +8,11 @@ call.
 
 ## Commands
 
-Of the commands below, `run` alone starts a loop. A `run` by hand over a
-zone's configuration is a start of that zone's reconciler: it takes the
-word that gives its responder the zone's start, and the read of the
-zone's other units under that word, as
+Of the commands below, `run` alone starts a loop. On a deployed zone the
+unit alone runs it: a `run` by hand over a deployed zone's configuration
+is not offered, and a start of the unit goes only as
 [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
-rules ahead of each start.
+rules for a zone's start.
 
 `format-set` takes no argument. `running-file` takes the absolute path of
 each kept executable it is given. `marks` takes the absolute path of one
@@ -4954,13 +4953,11 @@ status turns `impaired`, raises no firing of its own. `host-silent`,
 quiet, and a firing of one of those three that stands when the service
 starts again stays standing under the next run's hold, since a status
 under the hold ends nothing. A start of the unit that a responder issues
-to put a run back under that hold takes the word that gives its responder
-the zone's start, and the read of the zone's other units under that word,
-as
+to put a run back under that hold goes only as
 [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
-rules ahead of each start, and takes both ahead of its stop, which nothing
-but that hold asks for: where no word is given, or that read shows no
-answer, stop nothing. A start over a directory that lists a host
+rules for a zone's start, ahead of its stop, which nothing but that hold
+asks for: where that rule gives no start, stop nothing. A start over a
+directory that lists a host
 in the zone puts the hold back for that run. So the zone's first
 directory lists the zone's hosts, and where the service started ahead of
 them, a stop and a start of the unit behind the first install that lists
@@ -6216,11 +6213,9 @@ role with the five actions that this section lists below. Without the
 table, or under a role that lacks `dynamodb:DescribeTable`, each start
 exits 1 and the service manager starts the unit again 75 s later.
 
-The enable below also starts the unit, so it is a start that a responder
-issues: it takes the word that gives its responder the zone's start, and
-the read of the zone's other units under that word, as
+The enable below also starts the unit: it goes only as
 [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
-rules ahead of each start.
+rules for a zone's start.
 
 Last, make the service manager read the unit file and enable the unit,
 which also starts it:
@@ -6267,8 +6262,8 @@ is no failed start while the unit reads `active`:
 [A tick that runs over](#a-tick-that-runs-over) gives its time, from the
 two listings and the count of its store calls.
 
-A takeover's enable on the new host is a start that a responder issues as
-well, and takes that word and that read ahead of the last read below.
+A takeover's enable on the new host goes by the same rule, ahead of the
+last read below.
 A takeover makes one last read ahead of those two commands, and enables
 nothing where a part of it does not read as stated. Its run takes the
 former host's unit lock again and keeps it through the new host's enable
@@ -6373,13 +6368,11 @@ file that no unit names as it reads the installed one. Where the two builds
 read one format of the configuration file, that run takes the installed
 file and the order goes on here. Where they read different formats, the
 file changes with the executable, and the next paragraph states the order
-from this run to the start. The restart that follows this install is a
-start that a responder issues: it takes the word that gives its responder
-the zone's start, and the read of the zone's other units under that word,
-as
+from this run to the start. The restart that follows this install goes
+only as
 [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
-rules ahead of each start, and both are taken ahead of the install: where
-no word is given, or that read shows no answer, install nothing. Place the
+rules for a zone's start, ahead of the install: where that rule gives no
+start, install nothing. Place the
 new file with
 `install -m 0755 <the new file> /usr/local/bin/kestrike-reconciler`,
 which replaces the name; `cp` over the name of a file that runs fails
@@ -6505,12 +6498,10 @@ runs, this condition holds nothing back. A run that
 prints no `verdict` line ended at an earlier command, whose own line says
 why; the first test prints none.
 
-The start that ends the second block, and a start behind a cut of it, is
-one that a responder issues: ahead of the block, take the word that gives
-its responder the zone's start and make the read of the zone's other
-units under that word, as
+The start that ends the second block, and a start behind a cut of it,
+goes only as
 [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
-rules ahead of each start.
+rules for a zone's start, ahead of the block.
 
 The second block makes point 5, in one shell of root. It opens with the
 lock line of step R1 and that step's read of the holds, and asks whether
@@ -6632,8 +6623,8 @@ answer, the former build ends at exit 1 at the table's open and starts
 again by itself every 75 s. Record in the deployment's record
 that a way back begins, ahead of the second block, and its end behind the
 read of the new run. The start that ends the way back's second block,
-and a start behind a cut of it, is one that a responder issues as well:
-ahead of that block, take the same word and make the same read. The
+and a start behind a cut of it, goes by the same rule, ahead of that
+block. The
 second block is the upgrade's with
 the kept files in the new ones' places, under the same lock and behind
 the same answer:
