@@ -301,7 +301,7 @@ pub(super) fn jobs(
 /// as many of the `naming` signals and then of the attempts as fit, each
 /// list with a count of the rest. Where the two counts do not fit either,
 /// the last row counts both lists whole. A held job shows its reason and
-/// record path before its id.
+/// record path before its id. A job without a [`Job::shard`] shows no path.
 pub(super) fn job_detail<'a>(
     job: &Job,
     naming: impl Iterator<Item = &'a Signal>,
@@ -311,11 +311,11 @@ pub(super) fn job_detail<'a>(
 ) -> Vec<Line<'static>> {
     let id = &job.id;
     if let Some(held) = &job.held {
-        let lines = vec![
-            Line::from(format!("held: {held}")).style(t.error),
-            Line::from(format!("jobs/{id}.json")).style(t.muted),
-            Line::from(format!("job {id}")).style(t.heading),
-        ];
+        let mut lines = vec![Line::from(format!("held: {held}")).style(t.error)];
+        if let Some(shard) = job.shard() {
+            lines.push(Line::from(format!("jobs/{shard}/{id}.json")).style(t.muted));
+        }
+        lines.push(Line::from(format!("job {id}")).style(t.heading));
         return bound(lines, height, width, "enlarge the pane for the job id", t);
     }
     let mut lines = vec![
@@ -395,11 +395,11 @@ pub(super) fn job_detail<'a>(
                 block.push(Line::from(format!("       terminal: {terminal}")).style(t.muted));
             }
         }
-        if let (Some(number), Some(attempt)) = (row.number, &row.attempt) {
+        if let (Some(shard), Some(number), Some(attempt)) = (job.shard(), row.number, &row.attempt)
+        {
             block.push(
                 Line::from(format!(
-                    "       attempts/{}/{number:04}/artifacts/{attempt}/run.stdout",
-                    job.id
+                    "       attempts/{shard}/{id}/{number:04}/artifacts/{attempt}/run.stdout"
                 ))
                 .style(t.muted),
             );

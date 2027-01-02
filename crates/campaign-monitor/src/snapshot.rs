@@ -275,6 +275,16 @@ pub struct Held {
 }
 
 impl Job {
+    /// The shard of `jobs/` and `attempts/` that holds this job's files: the
+    /// first two characters of its id. `None` where the id is not the 64
+    /// lowercase hexadecimal digits of a job identity: a held row's id names the
+    /// entry it stands for, which can be a stray name or a path.
+    pub fn shard(&self) -> Option<&str> {
+        let digit = |byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+        let whole = self.id.len() == 64 && self.id.bytes().all(digit);
+        whole.then(|| &self.id[..2])
+    }
+
     /// The highest-numbered attempt row; held rows carry no `number` and
     /// are skipped. The producer derives `state` from the last listed row
     /// instead, held rows included, so a detector that judges a running

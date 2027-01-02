@@ -835,6 +835,34 @@ fn configure_names_each_key_that_is_missing_or_not_known() {
     assert_eq!(shown(), present);
 }
 
+/// The setup block of the guide gives the required keys alone, and `configure`
+/// replaces the whole map, so a state that holds the two corpus limits loses
+/// them where the block runs again. The words ahead of the block say what to
+/// carry on. Rejects words that name no present map, and ones that leave the
+/// optional pair out.
+#[test]
+fn the_guide_s_setup_step_carries_the_optional_pair_of_a_state_that_stands() {
+    let guide = include_str!("../../README.md");
+    let (_, step) = guide
+        .split_once("\n3. **Configure capacity.**")
+        .expect("the guide configures a state");
+    let (words, block) = step.split_once("```sh\n").expect("the step has a command");
+    let (block, _) = block.split_once("```").expect("the command ends");
+    assert!(block.contains("campaign configure") && !block.contains("corpus_"));
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (_, standing) = words
+        .split_once("for a state that stands, ")
+        .expect("the step speaks of a state that stands");
+    for named in [
+        "`campaign show` prints at `config.verified.config`",
+        "carry every setting on",
+        "`corpus_count`",
+        "`corpus_bytes`",
+    ] {
+        assert!(standing.contains(named), "lacks {named}: {standing}");
+    }
+}
+
 /// A sweep whose totals carry a verdict exits 1 where its standard output
 /// takes no bytes, and the stream is still named; totals with no verdict
 /// exit 4 there. The line holds none of the words the simulation host's

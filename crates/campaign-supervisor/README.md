@@ -2125,8 +2125,9 @@ SIM=/data/dst/sim           # run artifacts of sim commands
    one CPU, `tree_memory` bytes and `processes` pids on each attempt, so an
    attempt that exceeds its share ends in its own limit class. This command is
    the first setup; for a state that stands, take the verified map that
-   `campaign show` prints at `config.verified.config`, carry every setting on
-   and change the one that is meant.
+   `campaign show` prints at `config.verified.config`, carry every setting on,
+   the optional `corpus_count` and `corpus_bytes` with them where it holds the
+   two, and change the one that is meant.
 
    ```sh
    campaign configure --state "$STATE" \
