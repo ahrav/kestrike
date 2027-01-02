@@ -14,16 +14,21 @@ row's link to its record of `verification/obligations.json` could stop
 resolving, and a later credit could stand over a changed file of
 `frozen_paths`, with no refusal.
 
-**The freeze is the full commit id of a merge to `main`.** The `freeze` line of
-the project file names the merge of a change that adds a row, changes a row's
-definition or changes a path of `frozen_paths`. Every status reads `open` at
-it. A credit that changes a status alone cites the freeze that stands and
-starts none. Reason: a change lands as one merge commit, by the entry of
-2026-11-28 under "Landing" in [Decisions](../DECISIONS.md), so that merge is
-the first commit of `main` that holds the rows as they were agreed, and its id
-names one tree. A credit starts no freeze since the admission lets the change
-that raises a status write the row's `status` and no other member of the
-ledger: the contract under a credit is the one that its freeze holds.
+**The `freeze` line of the project file reads `driver-commit`,** the form of
+the three older ledgers, by the entry of 2026-12-28 under "Judges and receipts"
+and the entry of 2027-01-01 under "What is committed" in
+[Decisions](../DECISIONS.md). The freeze is one commit of `main` that the
+driver, who wrote no row, names by its full id once every row of this ledger
+reads `open` there and no change of a file under `frozen_paths` is still due,
+ahead of the lane runs that a credit rests on. The grader judges each row at
+that commit and states it in the change that stores the receipts. A change that
+adds a row, changes a row's definition or changes a path of `frozen_paths`
+needs a freeze named anew. A credit that changes a status alone cites the one
+that stands. Reason: this is the fourth ledger with such a contract, and a rule
+of its own for the freeze would let the one who wrote a row choose the commit
+that it is judged at. Limit: `verify-receipts admit` compares the obligation
+record of a row that comes to its credit with the merge base of that change and
+not with the freeze, so the grader compares the two ahead of the credit.
 
 **The third line of `verification/service/CLAIM.md` stays as its renderer
 writes it.** It names the ledger `verification/ledger.json`. That path is the

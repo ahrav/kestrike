@@ -21,17 +21,19 @@
         "path": "crates/kestrike-tools/src/quint_check/binder.rs",
         "text": "val UnlinkOnlyAfterRestores = ACTORS.forall(a => st.pc.nth(a) == 35 implies and {"
       },
-      "judge": "scripts/tool.sh verify-receipts row --ledger verification/service/ledger.json --row e-release-keeps-the-record-until-every-device-is-restored --job quint --record binder-unlink-only-after-restores-model",
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/service/ledger.json --project verification/service/project.yaml --row e-release-keeps-the-record-until-every-device-is-restored --job quint --record binder-unlink-only-after-restores-model",
       "bounds": "2 binders and 2 addresses, a controller's and an ENI's, at each of which one of two devices stands; a kill of either binder between any two steps, a reboot, and a function that leaves its address; the whole instance, 2,292,013 distinct states at depth 61",
       "assumptions": [
         "a kill is a SIGKILL with the kernel up",
         "a reboot keeps each completed record write and removal and puts every device on its kernel driver",
         "a function that leaves its address takes its driver state with it, which no run shows",
-        "a function leaves only while no call names its address, and once under one record of this boot",
+        "a function leaves only while no call names its address, and once at each address while a record of this boot names it there",
         "power loss, a third owner, a second ENI or volume beside the two devices that can stand at each address, a third device at one address, a device that stands at another address behind a reboot and a record of an older format or of another instance are outside the model",
-        "a restore that fails and keeps the record has no step in the model",
+        "a restore's write or command that fails, which keeps the record, has no step in the model; a group guard that is refused has one",
         "each binder consults the other's record and holds its device locks from before the consultation to its return",
-        "the fixture kernel's handling of each write is outside the model"
+        "the fixture kernel's handling of each write is outside the model",
+        "the statement judges the state at the record's removal alone; that a release passes the address of a function that left with no write is a step of the model and no part of what the statement judges",
+        "the device that takes the place of a function that left stands from that step on its kernel driver with its override as found and, at the ENI's address, with the four network values as found; the binder's release removes its record as well where such a device stands on vfio-pci, and no state of the model shows that"
       ],
       "strength": "exhaustive-within-bounds",
       "witness": {
@@ -67,10 +69,11 @@
         "path": "crates/kestrike/src/bind/replay_tests.rs",
         "text": "fn committed_traces_replay()"
       },
-      "judge": "scripts/tool.sh verify-receipts row --ledger verification/service/ledger.json --row e-release-replay-follows-the-binder-model --job workspace --record binder-trace-correspondence",
-      "bounds": "2 committed schedules: a campaign of 225 actions with 6 kills, and a prefix of 7 actions",
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/service/ledger.json --project verification/service/project.yaml --row e-release-replay-follows-the-binder-model --job workspace --record binder-trace-correspondence",
+      "bounds": "2 committed schedules: a campaign of 225 actions with 6 kills, and a prefix of 7 actions; each kill and each start of a second call beside a live one is an act of the replay's supervisor, and the child's read of the version of ip and its link and route listings are no action of the model",
       "assumptions": [
-        "the fixture's sysfs tree and fake kernel stand in for the host"
+        "the fixture's sysfs tree and fake kernel stand in for the host",
+        "the two committed traces are the ones that the model writes: the record binder-two-owner-record-authority-model of the Quint lane writes them again and compares them, and the workspace case does not"
       ],
       "strength": "sampled",
       "witness": {
@@ -112,9 +115,9 @@
       "detail": "A case of the workspace lane builds the bindings against a copy of an install under a second prefix. The missing lane is a build of the bindings against an install that was built at another prefix than its install record states, with a job for verify-receipts credit to judge and an arm of the row judge."
     },
     {
-      "property": "A release that is tried again until its guards and its restores succeed removes its record in the end.",
+      "property": "In the binder model, a release that is tried again until its guards and its restores succeed removes its record in the end.",
       "reason": "no-lane",
-      "detail": "The binder cases of the Quint lane check invariants and reachability witnesses of quint/binder.qnt, and the replay runs two committed schedules; none states that a release ends with its record removed. A call can end with its record kept, as where a group guard refuses. What is missing is a case of that lane that checks this temporal property of the binder model under a fairness assumption, with its record in the catalog."
+      "detail": "The binder cases of the Quint lane check invariants and reachability witnesses of quint/binder.qnt, and the replay runs two committed schedules; none states that a release ends with its record removed. A call can end with its record kept, as where a group guard refuses. In the source the removal itself can fail as well and keep the record, which has no step in the model. What is missing is a case of that lane that checks this temporal property of the binder model under a fairness assumption, with its record in the catalog."
     }
   ]
 }

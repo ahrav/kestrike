@@ -12,8 +12,8 @@ fault_model:
   - a kernel command that is refused, where the model gives the refusal a step; a restore's write or command that fails has no step in the model
   - a kill of a binder between two of its steps
   - a reboot of the host, which keeps each completed record write and removal and puts every device on its kernel driver
-  - a function that leaves its address while no call names it, once under one record of this boot
-freeze: the one who merges to main a change that adds a row, changes a row's definition or changes a path of frozen_paths; the freeze is that merge's full commit id, and every status reads open at it; a credit that changes a status alone cites the freeze that stands and starts none
+  - a function that leaves its address while no call names it, once at each address while a record of this boot names it there
+freeze: driver-commit
 tools:
   - quint 0.33.0
 trusted_base:
@@ -28,7 +28,7 @@ trusted_base:
   - Cargo.lock and .cargo/, which the lanes' locked builds bind, each made at the one commit that a row's receipts name
   - the fixture's fake kernel and every source of the workspace outside frozen_paths that the replay reads, and the two committed traces under crates/kestrike/src/bind/replay_fixtures/, which hold the replay's schedules and its oracle; all of these stay editable
   - each row's statement text, and the hand-written model that a model row's text is written against
-  - the claim covers neither the relation between the built bind tool and its source nor a real device, the rows being about the model and about source over a fixture
+  - the claim covers neither the relation between the built bind tool and its source nor a real device, the rows being about the model and about source over a fixture; the replay's children call Binder::release, and the bind tool calls release_identified, release_expecting or release_found, which share its body, so the tool's arguments, its choice among them and its exit status are outside both rows
 frozen_paths:
   - scripts/tool.sh
   - crates/kestrike-tools/src/verify_receipts/
