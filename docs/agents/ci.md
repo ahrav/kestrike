@@ -3039,9 +3039,21 @@ when the step's test selection or the nightly pin changes.
   that failed a case or passed its deadline yields the lane's refused
   receipt from the evidence it uploaded. A refused judgment uploads the raw
   shards it read as `quint-refused-RUN-ATTEMPT`, kept 90 days. The two
-  shards share a VM: each TLC case claims its server port by holding the UDP
-  socket of the same number, and a runner that finds the number claimed
-  draws another port.
+  shards share a VM: each TLC case claims its server port by holding a TCP
+  socket that the kernel gave that number. The socket is of both families,
+  has `SO_REUSEADDR` set, is bound to the wildcard address at port 0 and
+  never listens, and the case holds it from ahead of its start to behind its
+  end. The kernel gives a held number to no outgoing connection and to no
+  other bind that asks for any port, so two runners never hold one number,
+  and the case's server, which sets the same option, binds and listens
+  beside the socket. On a kernel that gives no IPv6 socket each TLC case ends
+  with `cannot claim a loopback port` and the kernel's words. A program that
+  names a held number itself and sets the option can still bind it ahead of
+  the server. The runner then ends the case with
+  `expected a completed check without violation (exit 1)`, or for a case that
+  is expected to violate with `expected` and TLC's line, and the case's
+  `quint.log` ends with
+  `Error while starting Apalache server: Failed to bind to address 0.0.0.0/0.0.0.0:PORT: Address already in use`.
   Outside GitHub the two shards and their join run under a host run, whose
   name `bash scripts/tool.sh judge-quint host-run` mints and `QUINT_HOST_RUN`
   holds in the place of GitHub's run and attempt:
