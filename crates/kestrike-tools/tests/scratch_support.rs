@@ -88,19 +88,16 @@ fn prepare(root: &Path) -> Result<(), String> {
 
 /// `private` refuses `member` with the text of [`judgment`]'s refusal where the library names a
 /// shared directory of its lineage, and where `member` itself has an owner that is [`unmapped`].
-/// The library compares an owner with this user's id and with 0 alone. Its call ahead returns the
-/// error of a status that cannot be read and passes over an absent member, so the second read
-/// passes over both.
+/// The library compares an owner with this user's id and with 0 alone.
 ///
 /// # Errors
 ///
-/// A member of the lineage is shared, or its status cannot be read.
+/// A member of the lineage is shared, or its status or the second look at `member` by [`owner`]
+/// fails.
 fn private(member: &Path) -> Result<(), String> {
     let mut shared = shared_directories(member).map_err(|error| error.to_string())?;
     let overflow = overflow_id();
-    if shared.is_empty()
-        && fs::metadata(member).is_ok_and(|status| unmapped(status.uid(), overflow))
-    {
+    if shared.is_empty() && owner(member)?.is_some_and(|owner| unmapped(owner, overflow)) {
         shared.push(member.to_path_buf());
     }
     if shared.is_empty() {
@@ -109,6 +106,22 @@ fn private(member: &Path) -> Result<(), String> {
     Err(format!(
         "another user owns or can write {shared:?}; build under a target directory of your own"
     ))
+}
+
+/// `owner` is the id that owns `member`, and `None` where `member` is absent by the library's rule:
+/// the status fails with `ENOENT` or `ENOTDIR`.
+///
+/// # Errors
+///
+/// The status of `member` fails with another error.
+fn owner(member: &Path) -> Result<Option<u32>, String> {
+    match fs::metadata(member) {
+        Ok(status) => Ok(Some(status.uid())),
+        Err(error) => match error.raw_os_error() {
+            Some(libc::ENOENT | libc::ENOTDIR) => Ok(None),
+            _ => Err(format!("{}: {error}", member.display())),
+        },
+    }
 }
 
 /// `unmapped` holds for a directory whose owner `owner` reads as `overflow`, the id as which the
@@ -682,6 +695,22 @@ fn a_root_that_is_gone_behind_the_walk_is_named_by_its_resolved_path() {
     let missing = io::Error::from_raw_os_error(libc::ENOENT);
     let gone = format!("the scratch root {}: {missing}", leaf.display());
     assert_eq!(walked, Err(gone));
+}
+
+/// The second look of [`private`] at a member's owner passes over an absent member, as the
+/// library's own does, and returns every other failure of the status.
+#[test]
+fn the_second_look_at_an_owner_passes_over_an_absence_and_no_other_failure() {
+    let own = Own::new();
+    let looped = own.0.join("looped");
+    symlink("looped", &looped).expect("the link to itself is made");
+    fs::write(own.0.join("file"), "").expect("the file is made");
+    assert_eq!(owner(&own.0), Ok(Some(user())));
+    assert_eq!(owner(&own.0.join("absent")), Ok(None));
+    assert_eq!(owner(&own.0.join("file/below")), Ok(None));
+    let failed = io::Error::from_raw_os_error(libc::ELOOP);
+    let failed = format!("{}: {failed}", looped.display());
+    assert_eq!(owner(&looped), Err(failed));
 }
 
 /// An owner that reads as the kernel's overflow id can be any account with no mapping in the

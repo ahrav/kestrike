@@ -235,8 +235,7 @@ const ROWS: [Row; 5] = [
 #[test]
 fn a_failed_probe_frees_no_memory_whose_address_the_device_holds() {
     let out = crate::generators_tests::judged_output();
-    let dir = out.join("ena-probe");
-    fs::create_dir_all(&dir).unwrap();
+    let dir = crate::generators_tests::scratch("ena-probe");
     let binary = dir.join("probe");
     link(out, "ena_probe.o", &binary, None, &[]);
     for row in ROWS {
@@ -287,4 +286,5 @@ fn a_failed_probe_frees_no_memory_whose_address_the_device_holds() {
         },
         "the stand-in old-version"
     );
+    fs::remove_dir_all(&dir).unwrap();
 }

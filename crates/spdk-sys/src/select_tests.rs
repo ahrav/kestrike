@@ -2072,7 +2072,7 @@ pub(crate) struct Tree(PathBuf);
 
 impl Tree {
     pub(crate) fn new(case: &str) -> Self {
-        Self(crate::generators_tests::scratch(case))
+        Self(std::fs::canonicalize(crate::generators_tests::scratch(case)).unwrap())
     }
 }
 
