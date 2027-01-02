@@ -114,6 +114,13 @@
 //!   `start`, and `supervised-restart` where no kill file names a child of the record, end short over a
 //!   newest child that keeps its custody while its process runs (SERVES-MEANS-RUNS): the supervisor
 //!   starts no child behind it until that process has ended.
+//!   A newest child with no end and no custody line whose last `status` line that this build reads is of
+//!   the phase `Parked`, as an owner leaves it that parks behind a proven stop, ends the two words short
+//!   wherever a child that keeps its custody does, while its process runs at the look and behind a line
+//!   that names the child and the state directory's open file, since its supervisor starts no child
+//!   while that process runs; that end is one look's reading, since such a park can end by itself at a
+//!   role read, behind which the supervisor's next child can serve, and one that left no `Parked`
+//!   status line in the record is read by its last `status` line.
 //!   `supervised-restart` reads no unit. Behind a kill it ends short where the record shows the noted
 //!   child's end otherwise than by signal 9, and where it shows no end of that child and a child started
 //!   behind it: a child takes no line behind a later start, so no line of the record could end that wait.
@@ -129,7 +136,8 @@
 //!   The park is one of two records behind which the supervisor starts no child. The other is a child's
 //!   end at a last status: a `run` that ends with status 2 or 9 is the volume's last end under its
 //!   supervisor, which starts no child behind it and ends, and the unit starts no supervisor behind
-//!   those two statuses. Over a newest child that parks the word ends short, as stated above. Behind a
+//!   those two statuses. Over a newest child that keeps its custody, or whose last status is `Parked`,
+//!   the word ends short, as stated above. Behind a
 //!   successor's end at a last status, ahead of a `Serving` status of it, the word waits on to its
 //!   caller's deadline, with no bound of its own, as a limit: it reads no unit, and an ended child is no
 //!   child that parks. With no kill file that names a child of the record it waits the same way behind
@@ -194,7 +202,9 @@ use std::path::Path;
 use std::process::ExitStatus;
 use std::time::Duration;
 
-use kestrike::bind::supervise::{Killed, Run, Waited, kill, killed, ran, recorded, running};
+use kestrike::bind::supervise::{
+    Killed, OPEN_NAME, Run, Waited, kill, killed, ran, recorded, running,
+};
 use kestrike::bind::{Kernel, SysfsKernel, pause};
 use kestrike::failover::report::Phase;
 use kestrike::host::config::Config;
@@ -349,7 +359,13 @@ that ends with status 2 or 9 is the last under its supervisor, which starts no c
 ends, and the unit starts no supervisor behind those statuses. supervised-restart reads no unit: \
 behind a kill, where the killed child's successor ends so ahead of a Serving status of it, and with \
 no kill file that names a child of the record, where the newest child ends so, it waits on until its \
-caller's deadline. The one step with a bound is a \
+caller's deadline. Over a newest child with no end and no custody line whose last status line that this \
+build reads is of the phase Parked, start and supervised-restart end at status 1 wherever they end so \
+over a child that keeps its custody, its process running at the look, behind the line `incarnation N of \
+volume V is parked and serves nothing: the supervisor starts no child until that process is ended, and \
+the file named open in the state directory holds the newest line of an open, with the cause where that \
+line reads refused`, while over a park that left no Parked status line they wait on, with no bound of \
+their own. The one step with a bound is a \
 request of the unit, or a look at it: systemctl is killed 30 s behind its start and its end awaited for \
 5 s more, so one such run returns inside 35 s. The 35 s cover one run of systemctl and no word: start \
 makes one request and then one look a wait, and stop one request and at the most 1240 looks. A start \
@@ -456,25 +472,40 @@ fn unasked(unit: &str, error: &io::Error) -> String {
     format!("the unit {unit}: {error}")
 }
 
-/// The line of a newest child of `runs` that keeps its custody and serves nothing (SERVES-MEANS-RUNS): the
-/// record shows no end of it and its custody line, and `running` reads the process that its `start` line
+/// The line of a newest child of `runs` that keeps its custody or is parked, and serves nothing
+/// (SERVES-MEANS-RUNS): the record shows no end of it and either its custody line or, with no such line, a
+/// last `status` line of the phase `Parked`, and `running` reads the process that its `start` line
 /// names as one that runs at this look. The supervisor starts no child behind it until that process has
-/// ended. The line is that look's reading. For [`serving`] no later line changes it: a child with a custody
-/// line serves nothing, whatever status follows. For [`restart`] behind a kill a later line can: a
+/// ended. The line of a parked child names the state directory's open file, which holds the newest open
+/// line that the supervisor took. The line is that look's reading: a park can end by itself, and the
+/// supervisor's next child can then serve. Over a custody line no later line of the record changes it
+/// for [`serving`]: such a child serves nothing, whatever status follows. For
+/// [`restart`] behind a kill a later line can: a
 /// `Serving` status that the child published before it parked can still reach the record behind the
 /// custody line, and the child is then a successor that served (WAITS-HAVE-NO-BOUND). The child
 /// is the record's newest whatever volume its `start` line names, and the line states that volume.
-/// `None` for every other record, one whose newest child keeps its custody while its process does not run
-/// among them: a process that has ended keeps the supervisor from no start, and its next child can serve.
+/// `None` for every other record, one whose newest child keeps its custody or is parked while its process
+/// does not run among them: a process that has ended keeps the supervisor from no start, and its next
+/// child can serve.
 fn parked(runs: &[Run], running: &dyn Fn(&Run) -> bool) -> Option<String> {
-    let newest = runs
-        .last()
-        .filter(|newest| newest.end.is_none() && newest.custody)?;
+    let newest = runs.last().filter(|newest| {
+        newest.end.is_none() && (newest.custody || newest.phase == Some(Phase::Parked))
+    })?;
     let (volume, incarnation) = (newest.start.volume.as_str(), newest.start.incarnation.get());
     running(newest).then(|| {
+        let (kept, file) = match newest.custody {
+            true => ("keeps its custody", String::new()),
+            false => (
+                "is parked",
+                format!(
+                    ", and the file named {OPEN_NAME} in the state directory holds the newest line of an \
+                     open, with the cause where that line reads refused"
+                ),
+            ),
+        };
         format!(
-            "incarnation {incarnation} of volume {volume} keeps its custody and serves nothing: the \
-             supervisor starts no child until that process is ended"
+            "incarnation {incarnation} of volume {volume} {kept} and serves nothing: the supervisor \
+             starts no child until that process is ended{file}"
         )
     })
 }
@@ -486,7 +517,8 @@ fn parked(runs: &[Run], running: &dyn Fn(&Run) -> bool) -> Option<String> {
 ///
 /// # Errors
 ///
-/// The line of [`parked`] for a newest child that the record shows with no end and with its custody line,
+/// The line of [`parked`] for a newest child that the record shows with no end and with its custody line
+/// or, with no such line, with a last `status` line of the phase `Parked`,
 /// while `running` reads its process as one that runs at this look: it serves nothing, and the supervisor
 /// starts no child behind it until that process has ended.
 fn serving<'r>(
@@ -520,10 +552,11 @@ fn serving<'r>(
 ///
 /// The line of a killed child whose end the record shows otherwise than by signal 9, and of one that the
 /// record shows with no end and a child started behind it; the line of [`parked`] for a newest child that
-/// keeps its custody, where the record shows the killed child's end by signal 9 and no child of the
-/// note's volume behind it that reached `Serving`, which is one look's reading: a `Serving` status that
-/// the parked child published before it parked can still reach the record, and a call over that record
-/// returns the times; and, with no note that names a child of the record,
+/// keeps its custody or is parked, where the record shows the killed child's end by signal 9 and no child of
+/// the note's volume behind it that reached `Serving`, which is one look's reading: a park can end by
+/// itself, and a `Serving` status that a child published before it kept its custody can still reach the
+/// record behind its custody line, and a call over that record returns the times; and, with no note that
+/// names a child of the record,
 /// the line of [`serving`] for such a newest child.
 fn restart(
     note: Option<&Killed>,
