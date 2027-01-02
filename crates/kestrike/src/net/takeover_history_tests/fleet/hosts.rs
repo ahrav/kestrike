@@ -5586,7 +5586,8 @@ impl<'c> Fleet<'c> {
                 for flight in self.flights.iter_mut().filter(stopped) {
                     flight.excused |= placed(&serving, flight.get.n).is_some();
                 }
-                cell.close(&serving, !rising.contains(&at));
+                let phase = (self.degraded.serving).held_by(cell.placement.shard, serving.tenure);
+                cell.lose(&serving, !rising.contains(&at), &phase);
                 if unopened.contains(&at) {
                     crashed.push((at, serving.tenure));
                 }
@@ -7239,13 +7240,15 @@ impl<'c> Fleet<'c> {
                     break;
                 }
                 let cell = &self.cells[at];
-                let captured = cell.dropped && cell.activated_capture(tenure, n);
+                let joined = cell.dropped || cell.settled.is_some();
+                let captured = joined && cell.activated_capture(tenure, n);
                 let counted = (n <= retained || (filled && n == fill) || captured)
                     && !cell.excludes(tenure, n);
                 eligible += u32::from(counted && !again);
                 let (errored, failed) = (self.cells[at].errored, self.swept_failed);
                 let (before, missing) = (self.swept, self.swept_missing);
                 let whole = self.swept_whole;
+                let row = self.cells[at].world.events.len();
                 self.send(live, at, n, Purpose::Sweep);
                 let swept =
                     |flight: &super::Flight| flight.at == at && flight.purpose == Purpose::Sweep;
@@ -7266,6 +7269,10 @@ impl<'c> Fleet<'c> {
                     break;
                 }
                 unanswered |= cold && self.swept == before && self.swept_missing == missing;
+                if counted && self.cells[at].revived(row, Some(n)) {
+                    self.log.stale_hits += 1;
+                    self.swept = before;
+                }
                 if !counted {
                     self.stale_hit(at, n, whole, tenure);
                     if !cold {

@@ -492,7 +492,8 @@ impl<'c> Fleet<'c> {
         let Some(serving) = live[at].take() else {
             return;
         };
-        self.cells[at].close(&serving, true);
+        let phase = (self.degraded.serving).held_by(self.cells[at].placement.shard, serving.tenure);
+        self.cells[at].lose(&serving, true, &phase);
         self.crashes += 1;
         let tenure = serving.tenure;
         drop(serving);

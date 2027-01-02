@@ -1719,23 +1719,52 @@ impl World {
     /// prefix of the publishing tenure's suffix log, to the retained set of the cut whose checkpoint the shard
     /// record names: loading that checkpoint replays the fill's block.
     fn join_durable(&mut self, fills: &[(u8, u64, u32)], durable: u64) {
-        let named = self.checkpoint_named();
-        let recorded = named.and_then(|named| self.cuts.iter().find(|(of, _)| *of == named));
-        let Some(&(_, cut)) = recorded else {
+        let Some((_, cut)) = self.whole_cut() else {
             return;
         };
-        let of_cut = |event: &Event| matches!(event, Event::Cut { cut: of } | Event::Restore { cut: of, .. } if *of == cut);
-        let from = self.events.iter().rposition(of_cut).unwrap_or(0);
-        let damaged = |event: &Event| matches!(event, Event::Damaged { .. } | Event::VolumeLost);
-        if self.events[from..].iter().any(damaged) {
-            return;
-        }
         for &(n, _, unit) in fills.iter().filter(|(_, lsn, _)| *lsn < durable) {
             let held = |event: &Event| matches!(event, Event::Captured { n: of, cut: under, .. } if (*of, *under) == (n, cut));
             if !self.events.iter().any(held) {
                 self.join_unit(n, unit, cut);
             }
         }
+    }
+
+    /// The checkpoint that the shard record names, with its cut. `None` where the record names none, where the history
+    /// holds no capture of it, and where a damage row stands behind the cut's record and behind the last restore from it.
+    fn whole_cut(&self) -> Option<(NamedCheckpoint, CutId)> {
+        let named = self.checkpoint_named()?;
+        let &(_, cut) = self.cuts.iter().find(|(of, _)| *of == named)?;
+        let of_cut = |event: &Event| matches!(event, Event::Cut { cut: of } | Event::Restore { cut: of, .. } if *of == cut);
+        let from = self.events.iter().rposition(of_cut).unwrap_or(0);
+        let damaged = |event: &Event| matches!(event, Event::Damaged { .. } | Event::VolumeLost);
+        (!self.events[from..].iter().any(damaged)).then_some((named, cut))
+    }
+
+    /// The object and the label of `entry`: with a cut, an entry that the cut's checkpoint holds, under the label of the
+    /// object's first `Captured` row of the cut, and with none, one that a tenure's journal inserts, under the one label
+    /// that the history's tenures published the object under. `None` where the history does not tell the label.
+    fn label_of(
+        &self,
+        entry: &crate::storage::CaptureEntry,
+        captured: Option<CutId>,
+    ) -> Option<(u8, Label)> {
+        let of_key = |object: &&Object| object_key(object.n) == entry.key;
+        let n = self.objects.iter().find(of_key)?.n;
+        let mut labels = self.events.iter().filter_map(|event| match event {
+            Event::Captured {
+                n: of, label, cut, ..
+            } if *of == n && captured == Some(*cut) => Some(*label),
+            Event::Publish {
+                n: of,
+                label,
+                tenure: Some(_),
+            } if *of == n && captured.is_none() => Some(*label),
+            _ => None,
+        });
+        let label = labels.next()?;
+        let certain = captured.is_some() || labels.all(|other| other == label);
+        certain.then_some((n, label))
     }
 
     /// The history of the objects of `group`, or of every object when `group` is `None`, beside the rows that name

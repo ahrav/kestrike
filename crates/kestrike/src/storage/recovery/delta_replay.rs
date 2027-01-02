@@ -571,6 +571,11 @@ pub(crate) enum Plant {
     ForgetHole,
     /// Reads each verified block as a command of its own: the block's own LSN stands as its command's start.
     OwnStart,
+    /// The replay reads no block of a suffix at or above this LSN and ends the suffix there.
+    EndAt(u64),
+    /// No record of these two incarnations applies: their removals exclude nothing, and their inserts leave the replay
+    /// before they apply.
+    PassOver([Name; 2]),
 }
 
 #[cfg(test)]
@@ -581,6 +586,11 @@ thread_local! {
 #[cfg(test)]
 pub(super) fn planted(plant: Plant) -> bool {
     PLANT.with(std::cell::Cell::get) == Some(plant)
+}
+
+#[cfg(test)]
+fn passed_over(name: Name) -> bool {
+    matches!(PLANT.with(std::cell::Cell::get), Some(Plant::PassOver(names)) if names.contains(&name))
 }
 
 /// The end of the delta region of `layout` for `suffix`: its start plus the region's `J` blocks. A replay reads the
@@ -615,6 +625,11 @@ pub fn replayed<'a>(
 ) -> impl DoubleEndedIterator<Item = std::ops::Range<u64>> + 'a {
     ancestry.iter().enumerate().map(move |(level, suffix)| {
         let range = lsns(suffix, cut, layout);
+        #[cfg(test)]
+        let range = match PLANT.with(std::cell::Cell::get) {
+            Some(Plant::EndAt(lsn)) => range.start..range.end.min(lsn.max(range.start)),
+            _ => range,
+        };
         match closed(ancestry, level) {
             true => range.start..range.end.min(suffix.certified.max(range.start)),
             false => range,
@@ -888,6 +903,10 @@ impl Fold {
     }
 
     fn exclude(&mut self, lsn: u64, gone: &Removed) {
+        #[cfg(test)]
+        if passed_over(gone.name) {
+            return;
+        }
         self.report.excluded += 1;
         let paired = &mut self.report.paired;
         if let Some(table) = &mut self.table
@@ -901,6 +920,10 @@ impl Fold {
         let Some(table) = &mut self.table else {
             return;
         };
+        #[cfg(test)]
+        if passed_over(name_of(&new.identity)) {
+            return;
+        }
         #[cfg(test)]
         if planted(Plant::DropEarlier) {
             table.drop_key(&new.identity.key);

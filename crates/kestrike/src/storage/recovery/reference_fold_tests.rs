@@ -8,7 +8,9 @@ use super::checkpoint::{
     Checkpoint, Cut, Done, Reread, SlotDecode, UNIT_LEN, Units, encode_counted, run,
 };
 use super::checkpoint_tests::{no_suffix, routing, settle};
-use super::delta::{Block, Cause, Packer, Record, identity_of, name, seal_under};
+use super::delta::{
+    Block, Cause, PAD_MARK, Packer, Record, identity_of, name, room, seal_under, verifies,
+};
 use super::delta_tests::{Joins, move_body, placed_body, push, remove, shard, short_body};
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
 use crate::storage::checkpoint::READ_LEN;
@@ -24,6 +26,7 @@ type Key = [u8; 32];
 type Name = (Key, [u64; 3]);
 type Gone = ([u64; 2], Option<(Key, u64)>);
 type Image = Box<[u8; UNIT_LEN]>;
+type Payload<'a> = std::borrow::Cow<'a, [u8]>;
 
 const LOGS: u64 = 3_000;
 const OWN: u64 = READ_LEN / UNIT_LEN as u64;
@@ -156,14 +159,30 @@ impl Said {
 }
 
 fn said(log: &Log) -> Vec<Said> {
+    let landed = |_: &Suffix, lsn| log.landed.get(&lsn).map(|payload| payload[..].into());
+    read((log.cut, &log.chain), landed).unwrap_or_else(|refused| panic!("{refused}"))
+}
+
+fn blocks_of((cut, chain): (u64, &[Suffix]), level: usize) -> Range<u64> {
+    let suffix = &chain[level];
+    let mut later = chain[level + 1..].iter();
+    let closed = later.any(|later| later.session != suffix.session);
+    let end = if closed { suffix.certified } else { suffix.end };
+    suffix.start.max(cut)..end
+}
+
+fn read<'a>(
+    (cut, chain): (u64, &[Suffix]),
+    landed: impl Fn(&Suffix, u64) -> Option<Payload<'a>>,
+) -> Result<Vec<Said>, String> {
     let mut records = Vec::new();
-    for (level, suffix) in log.chain.iter().enumerate() {
-        let mut later = log.chain[level + 1..].iter();
-        let closed = later.any(|later| later.session != suffix.session);
-        let end = if closed { suffix.certified } else { suffix.end };
-        let blocks = suffix.start.max(log.cut)..end;
+    for (level, suffix) in chain.iter().enumerate() {
+        let blocks = blocks_of((cut, chain), level);
         let (mut body, mut next) = (Vec::new(), None);
-        for (lsn, payload) in blocks.map_while(|lsn| Some((lsn, log.landed.get(&lsn)?))) {
+        for (lsn, payload) in blocks.map_while(|lsn| Some((lsn, landed(suffix, lsn)?))) {
+            if payload[8] == 0 && payload[..8] != PAD_MARK {
+                return Err(format!("block {lsn} holds no part and is no pad"));
+            }
             let mut at = 10;
             for _ in 0..payload[8] {
                 let part = &payload[at..];
@@ -171,8 +190,12 @@ fn said(log: &Log) -> Vec<Said> {
                 body.extend_from_slice(&part[16..16 + len]);
                 at += 16 + len;
                 let (seq, index) = (le(&part[4..12]), le(&part[12..14]));
-                let due = next.is_none_or(|next| next == (seq, index));
-                assert!(due, "part {index} of record {seq} where {next:?} is due");
+                let due = next.map_or(index == 0, |next| next == (seq, index));
+                if !due {
+                    return Err(format!(
+                        "part {index} of record {seq} where {next:?} is due"
+                    ));
+                }
                 let ends = index + 1 == le(&part[14..16]);
                 next = Some(if ends { (seq + 1, 0) } else { (seq, index + 1) });
                 if ends {
@@ -183,10 +206,14 @@ fn said(log: &Log) -> Vec<Said> {
             }
         }
     }
-    records
+    Ok(records)
 }
 
 fn folded(rows: &[Entry], records: &[Said]) -> Vec<Vec<u8>> {
+    standing(rows, records).iter().map(Entry::bytes).collect()
+}
+
+fn standing(rows: &[Entry], records: &[Said]) -> Vec<Entry> {
     let mut keys: BTreeMap<Key, Vec<(usize, Entry)>> = BTreeMap::new();
     for row in rows {
         let held = keys.entry(row.row.key).or_default();
@@ -217,8 +244,71 @@ fn folded(rows: &[Entry], records: &[Said]) -> Vec<Vec<u8>> {
     };
     let last = keys.values().filter_map(|held| held.last());
     last.filter(|held| !taken(held))
-        .map(|(_, entry)| entry.bytes())
+        .map(|(_, entry)| entry.clone())
         .collect()
+}
+
+/// What the journal behind a checkpoint leaves of its entries ([`left_by`]).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Left {
+    /// The entries that stand, at most one a key.
+    pub(crate) standing: Vec<CaptureEntry>,
+    /// Every other entry that the checkpoint holds or a record inserts.
+    pub(crate) gone: Vec<CaptureEntry>,
+}
+
+/// The entries that the suffixes `chain` of `shard`, read from `cut` to their end, leave of `rows`, the entries of the
+/// checkpoint at the cut. `unit` gives the bytes of the device unit that holds a delta block. The read passes over a
+/// valid pad and joins a record that runs across its block's end with the next block; a record whose last part never
+/// landed counts as none.
+///
+/// A block verifies by [`verifies`], and the parts of a record and the fold of the records are this module's own, so no
+/// defect of the replay's fold or of its decoder reaches the result.
+///
+/// `None` where the read is not whole, since it then does not tell what a load owes: a suffix's first block that does
+/// not verify lies below its certified end, or a later block of the suffix verifies, or the parts of a block do not go on
+/// from those ahead of it.
+pub(crate) fn left_by(
+    shard: crate::net::ownership::Shard,
+    rows: &[CaptureEntry],
+    (cut, chain): (u64, &[Suffix]),
+    unit: impl Fn(u64) -> Vec<u8>,
+) -> Option<Left> {
+    let landed = |suffix: &Suffix, lsn| -> Option<Payload<'_>> {
+        let (session, mut bytes) = (suffix.session, unit(lsn));
+        let block = Block {
+            shard,
+            session,
+            lsn,
+        };
+        let whole = verifies(Crc32c::detect(), BlockWrite::Atomic, block, session, &bytes);
+        whole.then(|| bytes.split_off(UNIT_LEN - room()).into())
+    };
+    for (level, suffix) in chain.iter().enumerate() {
+        let blocks = blocks_of((cut, chain), level);
+        let mut behind = blocks
+            .clone()
+            .skip_while(|&lsn| landed(suffix, lsn).is_some());
+        let hole = behind.next().unwrap_or(blocks.end);
+        if hole < suffix.certified || behind.any(|lsn| landed(suffix, lsn).is_some()) {
+            return None;
+        }
+    }
+    let records = read((cut, chain), landed).ok()?;
+    let entry = |row: &CaptureEntry| Entry {
+        row: row.clone(),
+        place: None,
+        visited: false,
+    };
+    let rows: Vec<Entry> = rows.iter().map(entry).collect();
+    let standing = standing(&rows, &records);
+    let inserted = records.into_iter().filter_map(|said| said.new);
+    let named = rows.into_iter().chain(inserted);
+    let gone = named.filter(|entry| standing.iter().all(|held| held.name() != entry.name()));
+    Some(Left {
+        gone: gone.map(|entry| entry.row).collect(),
+        standing: standing.into_iter().map(|entry| entry.row).collect(),
+    })
 }
 
 fn runs(within: Range<u64>, length: u64) -> Vec<Range<u64>> {
@@ -963,6 +1053,25 @@ fn drawn_logs_load_the_table_that_their_records_give_one_after_another() {
         for kind in kinds(&log, &records, 7) {
             *seen.entry(kind).or_default() += 1;
         }
+        if log.write == BlockWrite::Atomic {
+            let last = blocks_of((log.cut, &log.chain), log.chain.len() - 1);
+            let landed: Vec<bool> = last.map(|lsn| log.landed.contains_key(&lsn)).collect();
+            let whole = landed.is_sorted_by(|ahead, behind| ahead >= behind);
+            let unit = |lsn| log.medium[&lsn].to_vec();
+            let rows: Vec<CaptureEntry> = log.rows.iter().map(|entry| entry.row.clone()).collect();
+            let left = left_by(shard(), &rows, (log.cut, &log.chain), unit);
+            let stands = standing(&log.rows, &records);
+            let stands: Vec<CaptureEntry> = stands.into_iter().map(|entry| entry.row).collect();
+            let inserted = records.iter().filter(|said| said.new.is_some()).count();
+            let gone = rows.len() + inserted - stands.len();
+            let left = left.map(|left| (left.standing, left.gone.len()));
+            assert_eq!(left, whole.then_some((stands, gone)), "seed {seed}");
+            let kind = match whole {
+                true => "a journal that reads whole to its end",
+                false => "a block that landed behind a missing one",
+            };
+            *seen.entry(kind).or_default() += 1;
+        }
         for (at, length) in LENGTHS.into_iter().enumerate() {
             let ahead = (seed as usize + at) % 3;
             let late = [Late::Neither, Late::Lists, Late::Rest][(seed as usize / 3 + at) % 3];
@@ -982,8 +1091,10 @@ fn drawn_logs_load_the_table_that_their_records_give_one_after_another() {
         }
     }
     let drawn = [
+        "a block that landed behind a missing one",
         "a cut inside a command",
         "a cut inside a window",
+        "a journal that reads whole to its end",
         "a side list longer than the suffix's entries",
         "a side list longer than the suffix's whole records",
         "a table full to its last slot",

@@ -150,6 +150,7 @@ pub(crate) mod handoff_deadline;
 pub(crate) mod handoff_faults;
 pub(crate) mod held_attach;
 pub(crate) mod hosts;
+mod journal;
 pub(crate) mod lost;
 pub(crate) mod oracles;
 pub(crate) mod owners;
@@ -198,6 +199,8 @@ mod host_tests;
 mod inside_repair_tests;
 #[cfg(test)]
 mod kept_shard_tests;
+#[cfg(test)]
+mod lost_journal_tests;
 #[cfg(test)]
 mod lost_owner_tests;
 #[cfg(test)]
@@ -1715,7 +1718,8 @@ pub(crate) struct ShardReport {
     pub(crate) neighbour: Neighbour,
     /// The object each GET offered to the shard during another shard's recovery named, in send order.
     pub(crate) requested: Vec<u8>,
-    /// The objects whose INVALIDATE a tenure of the shard acknowledged.
+    /// The objects whose INVALIDATE a tenure of the shard acknowledged or settled, and those of which the journal of a
+    /// lost tenure leaves no entry ([`Cell::settle_by_journal`]).
     pub(crate) invalidated: BTreeSet<u8>,
     pub(crate) unserved: Vec<(Tenure, u8)>,
     /// The Reservation Reports logged on the shard's reservation table while each of its tenures served, counted once
@@ -3092,6 +3096,8 @@ struct Cell {
     /// Each INVALIDATE a tenure held and has not acknowledged: its object, its coverage page's key, and the tenure
     /// that held it. `Cell::close` resolves the entries of the tenure it closes.
     unsettled: Vec<(u8, Key, Tenure)>,
+    /// What the journals of the cell's lost tenures told, once one of them settled it ([`Cell::settle_by_journal`]).
+    settled: Option<journal::Settled>,
     /// The round the holder's host crashed in.
     lost_at: Option<u64>,
     /// The coverage pages the seeded shard record declares.
@@ -3429,6 +3435,7 @@ impl Cell {
             invalidated: suffixed.iter().map(|&(_, n, _)| n).collect(),
             saturated: BTreeSet::new(),
             unsettled: Vec::new(),
+            settled: None,
             lost_at: None,
             pages: record.pages.get(),
             recoveries: Vec::new(),
@@ -3925,9 +3932,12 @@ impl Cell {
                     |event: &Event| matches!(event, Event::Invalidate { n: of, .. } if *of == n);
                 events[..activated].iter().any(removal)
             };
-            let omitted = (self.world.objects.iter().map(|object| object.n))
-                .filter(|&n| held(n) && covered(n) && self.excludes(publisher, n))
-                .count();
+            let omitted = self.world.objects.iter().map(|object| object.n);
+            let omitted = omitted.filter(|&n| held(n)).map(|n| {
+                let gone = self.rows_of(publisher, n).map_or(0, |[gone, ..]| gone);
+                gone + usize::from(covered(n) && self.excludes(publisher, n) && gone == 0)
+            });
+            let omitted: usize = omitted.sum();
             rows.push(Opened {
                 shard: self.placement.shard,
                 restored,
@@ -3971,7 +3981,11 @@ impl Cell {
         })
     }
 
+    /// Whether `tenure`'s load owes no entry of object `n` ([`Cell::rows_of`] where a journal settled the cell).
     fn excludes(&self, tenure: Tenure, n: u8) -> bool {
+        if let Some([.., owed]) = self.rows_of(tenure, n) {
+            return owed == 0;
+        }
         if self.saturated.contains(&n) || !self.invalidated.contains(&n) {
             return self.saturated.contains(&n);
         }
@@ -4002,7 +4016,10 @@ impl Cell {
     /// and none excused. A history that passes both is violated when the World observed a published cut whose
     /// entries are not the entries live at its walk ([`oracles::OFF_WALK`]): a recovery restores the cut the store
     /// names, so a cut that leaves out a live entry loses that entry at the next host loss, whichever tenure
-    /// loads it.
+    /// loads it. A history that the oracle does not fail is violated where a tenure holds an entry that the journal of a
+    /// lost one left removed ([`oracles::REVIVED`]), since the oracle holds the record of an unanswered INVALIDATE
+    /// against the entries of the activated cut alone, and it is undecided where a journal stayed unread
+    /// ([`Cell::unread`]).
     fn judged(&self) -> Judged {
         self.judgment().0
     }
@@ -4012,7 +4029,16 @@ impl Cell {
         if let Some(rule) = stopped_tests::broken(&self.world, self.asked) {
             return (Judged::Violated(rule), Vec::new());
         }
-        let failed = match self.world.judged() {
+        let judged = self.world.judged();
+        let rule = judged.as_ref().err().and_then(|verdict| verdict.violated());
+        let unbroken = rule.is_none_or(|(_, rule)| rule == NEVER_SERVED);
+        if unbroken && self.revived(0, None) {
+            return (Judged::Violated(oracles::REVIVED), Vec::new());
+        }
+        if judged.is_ok() && self.unread() {
+            return (Judged::Undecided, Vec::new());
+        }
+        let failed = match judged {
             Ok(accounts) if accounted(&accounts, &self.warm()) => match self.world.off_walk[..] {
                 [] => return (Judged::Passed, accounts),
                 _ => Judged::Violated(oracles::OFF_WALK),
@@ -5806,7 +5832,9 @@ impl<'c> Fleet<'c> {
 
     /// Ends `serving`, a tenure of cell `at`, as `serve` ends its process at an exit: the cell's close, then
     /// `serve::teardown`, which closes the owner and drains it inside [`TEARDOWN_ROUNDS`] while the drain's device
-    /// rounds run and end with one more sample of the device (`Serving::tear_down`). Lists the tenure in
+    /// rounds run and end with one more sample of the device (`Serving::tear_down`). Each INVALIDATE that the tenure
+    /// held and no coverage page covers settles by the journal behind the drain, which can land its removal record
+    /// ([`Cell::settle_by_journal`]). Lists the tenure in
     /// [`DutyLog::torn`] and returns whether the owner shut down with its parts returned. The close counts no
     /// withdrawal, whichever caller ends the tenure: `hosts::unscripted_exit` judges its exit. A host crash, an
     /// injected volume loss, a kill of the owner process ([`Fleet::kill`]), a load that did not open under a
@@ -5814,8 +5842,9 @@ impl<'c> Fleet<'c> {
     /// over an ended tenure whose host is paused end a tenure with the cell's close alone; a bring-up that ends
     /// short of `Live` ends with the cell's close and its release in [`settle_short`].
     fn tear_down(&mut self, at: usize, serving: Serving<'_>) -> bool {
-        self.cells[at].close(&serving, false);
         let tenure = serving.tenure;
+        let phase = (self.degraded.serving).held_by(self.cells[at].placement.shard, tenure);
+        let held = self.cells[at].close_holding(&serving, false, &phase);
         if at == hosts::DUTY_CELL && self.faulted.is_some_and(|(of, ..)| of == tenure) {
             self.faulted_withdrawal = withdrawn(serving.owner.authority_report());
         }
@@ -5836,6 +5865,7 @@ impl<'c> Fleet<'c> {
         if let Some(after) = after {
             self.cells[at].world.join_durable(&fills, after);
         }
+        self.cells[at].settle_by_journal(held);
         self.torn.push((shard, tenure, shut));
         shut
     }
@@ -6300,7 +6330,7 @@ impl<'c> Fleet<'c> {
         );
         let dropped = live[at].take();
         if let Some(serving) = &dropped {
-            self.cells[at].close(serving, true);
+            self.cells[at].lose(serving, true, &[]);
             self.crashes += 1;
             self.window = true;
         }

@@ -916,7 +916,8 @@ impl Fleet<'_> {
         // The final status is an ordinary status of its run and carries the exit label that run's start
         // carried; the label pass of the agent's turn does not read it.
         last.ended = self.behind(member, at, last.incarnation);
-        self.cells[at].close(&serving, true);
+        let phase = (self.degraded.serving).held_by(self.cells[at].placement.shard, serving.tenure);
+        self.cells[at].lose(&serving, true, &phase);
         drop(serving);
         self.cells[at].lost_at = Some(self.round);
         // The kill is a crash episode of the run, as a host's crash is one for the volume and settle judgments.

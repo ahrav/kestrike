@@ -26,6 +26,7 @@ use crate::index::{Bucket, Identity};
 pub(crate) use super::device::sim::{Fault, QuiesceMode, SimControl, SimDisk, Unwind};
 pub(crate) use super::evict::Commit;
 pub(crate) use super::extent::work_bound;
+pub(crate) use super::recovery::reference_fold_tests::left_by;
 pub(crate) use super::sequence_read_tests::{LAST as SEQUENCE_LAST, Plant};
 pub(crate) use super::test_platform::TestPlatform;
 pub(crate) use super::volume_fixture::{
@@ -739,9 +740,9 @@ pub(crate) fn whole_suffix_records(
     }
 }
 
-/// The blocks of `session` in `shard`'s suffix that hold `records` in order from delta block `lsn` on, one unit each, the
-/// first record at sequence `seq`. A record that the rest of a block cannot hold goes on in the next block, which so
-/// opens inside it.
+/// The blocks of `session` in `shard`'s suffix that hold `records` in order from delta block `lsn` on, one unit each and
+/// all of one write command, the first record at sequence `seq`. A record that the rest of a block cannot hold goes on in
+/// the next block, which so opens inside it.
 pub(crate) fn suffix_blocks(
     (shard, session, lsn): (crate::net::ownership::Shard, u64, u64),
     seq: u64,
@@ -752,7 +753,7 @@ pub(crate) fn suffix_blocks(
         session,
         lsn,
     };
-    super::recovery::delta_tests::packed_at(first, (seq..).zip(records))
+    super::recovery::delta_tests::packed_in(lsn, first, (seq..).zip(records))
 }
 
 /// A valid pad as delta block `lsn` of `session` in `shard`'s suffix, a command of its own. It holds no record, and a load

@@ -150,7 +150,7 @@ test_module! { mod persisted_tests; }
 #[cfg(test)]
 pub(crate) mod read_mark_tests;
 #[cfg(test)]
-mod reference_fold_tests;
+pub(crate) mod reference_fold_tests;
 mod root;
 #[cfg(test)]
 mod root_tests;

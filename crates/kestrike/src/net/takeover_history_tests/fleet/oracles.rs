@@ -52,6 +52,10 @@ pub(crate) const UNBORNE: &str = "an activation names an end of its bring-up tha
 /// A published cut's entries differ from the entries of its tenure at every point its pass can have walked
 /// (`World::note_capture`): the cut leaves out an entry the history holds live then, or holds one it does not.
 pub(crate) const OFF_WALK: &str = "a published cut's entries are not the entries live at its walk";
+/// A restore, a capture or a GET shows a tenure with an entry that the journal of a lost tenure ahead of it, read to its
+/// end, leaves removed (`Cell::revived`).
+pub(crate) const REVIVED: &str =
+    "a later tenure held an entry that the whole journal of a lost tenure left removed";
 
 pub(crate) const SILENT: &str = "a shard neither serves with a standby nor reports a blocker";
 pub(crate) const NO_RECONCILER: &str = "no reconciler runs to settle the fleet";

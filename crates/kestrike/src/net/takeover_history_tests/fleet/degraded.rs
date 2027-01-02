@@ -823,6 +823,18 @@ pub(crate) struct ServingLog {
 }
 
 impl ServingLog {
+    /// The object of each INVALIDATE of the phase that `tenure` of shard `shard` holds unacknowledged.
+    pub(super) fn held_by(
+        &self,
+        shard: crate::net::ownership::Shard,
+        tenure: super::Tenure,
+    ) -> Vec<u8> {
+        let held = self.holds.iter().filter(|held| {
+            (held.shard, held.tenure) == (shard.get(), tenure) && held.acknowledged.is_none()
+        });
+        held.map(|held| held.n).collect()
+    }
+
     /// Takes `counts`, the serving-duty actors' request counts at the start of a round, as the next sample. With
     /// `round`, the round before it when the window was open in that round, the requests each actor sent on each key
     /// since the last sample are logged as that round's.
