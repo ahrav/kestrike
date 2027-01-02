@@ -9400,14 +9400,17 @@ fn a_name_of_host_in_a_trailing_comment_of_a_lane_script_line_is_no_name_a_lane_
 /// a documentation step of the kernel
 /// package with no deadline, which `place` refuses in words of its own.
 ///
-/// An array in the command's place is one that the script assigns once, by a list that is a Cargo
+/// An array in the command's place is one that the script assigns once, by a bare `NAME=(` and a list
+/// that is a Cargo
 /// command up to its word `cargo`. The lane's own `lab_rustdoc` is, through two arrays more, and an
 /// assignment of it in a comment is none. Each of
-/// the last five rows of `read` has an array that is none: one holds a `--` behind its `cargo test`,
+/// the last eight rows of `read` has an array that is none: one holds a `--` behind its `cargo test`,
 /// where Bash hands the path to the test executable, one gets those words by a second assignment,
 /// one gets a `--` as an element whose subscript holds brackets of its own,
-/// one ends in itself, and one opens with an assignment and no `env`, where Bash takes the expanded
-/// word for the command's name.
+/// one ends in itself, one opens with an assignment and no `env`, where Bash takes the expanded
+/// word for the command's name, one is filled by `read` with the word `echo`, beside which the script
+/// holds the text `docword[(cargo)]` and no assignment of the array, one holds an option of `env`
+/// behind an assignment, where `env` takes `-u` for the command's name, and one is only added to.
 ///
 /// A line that assigns `TSAN_FILTERS[3]` puts a value in the place of a filter of the lane's list, so
 /// it takes a refusal of its own beside the one of its path.
@@ -9590,6 +9593,9 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
         "nested=(cargo)\nnested[${#nested[@]}]=--\nstep a deadline 1m \"${nested[@]}\" test --skip --doc PATH\n",
         "ring=(env \"${ring[@]}\")\nstep a deadline 1m \"${ring[@]}\" test --doc PATH\n",
         "doc=(FLAG=on cargo)\nstep a deadline 1m \"${doc[@]}\" test --doc PATH\n",
+        "read -r docword rest <<< 'echo docword[(cargo)]'\nstep a deadline 1m \"${docword[@]}\" test --doc PATH\n",
+        "mixed=(env FLAG=on -u RUSTFLAGS cargo)\nstep a deadline 1m \"${mixed[@]}\" test --doc PATH\n",
+        "grown+=(cargo)\nstep a deadline 1m \"${grown[@]}\" test --doc PATH\n",
     ];
     let unread = [
         "step doctests deadline 6m cargo \"+$NIGHTLY\" test --locked --doc PATH\n",
@@ -10680,7 +10686,10 @@ fn a_command_that_the_reader_does_not_take_explains_no_name() {
 /// option that takes none, as in `--tests=oops`, and the reader takes neither command, where it takes
 /// one with a value joined to `--message-format` and `--color`. Cargo also refuses a command in which
 /// `-p` or `--test` has a flag or nothing for its value, and one with `--doc` beside an option that
-/// selects the library's target or a test target. Each row holds a command's words
+/// selects the library's target or a test target. The test executable ends with an error at a value of
+/// `--test-threads` that is no positive number, as `auto`, `0` and no text, joined or as the next
+/// word, and the reader takes no such command, where it takes one with a count. Each row holds a
+/// command's words
 /// and two lists of problems.
 /// - The first is of the command with a test of the keeper `gate.rs`. On a command that runs no
 ///   test the name is refused as a path that no command explains, though the command selects the
@@ -10745,6 +10754,20 @@ fn a_command_that_runs_no_test_explains_no_name_and_answers_for_no_keeper() {
         unrun("-p kestrike --lib -- --Z unstable-options --exact"),
         unrun("-p kestrike --lib -- -Zunstable-options --exact"),
         unrun("-p kestrike --lib -- -qZ --skip zz --exact"),
+        unrun("-p kestrike --lib -- --test-threads=auto --exact"),
+        unrun("-p kestrike --lib -- --test-threads auto --exact"),
+        unrun("-p kestrike --lib -- --test-threads=0 --exact"),
+        unrun("-p kestrike --lib -- --test-threads= --exact"),
+        (
+            "-p kestrike --lib -- --test-threads=4 --exact",
+            vec![],
+            vec![],
+        ),
+        (
+            "-p kestrike --lib -- --test-threads 1 --exact",
+            vec![],
+            vec![],
+        ),
         (
             "-p kestrike --lib --message-format=json -- --color=never --exact",
             vec![],
@@ -10785,7 +10808,9 @@ fn a_command_that_runs_no_test_explains_no_name_and_answers_for_no_keeper() {
 /// the value of `--logfile` is refused as a path that no command explains and leaves the keeper
 /// its problem that no lane names a test of it, where the same name as a filter of the command
 /// answers for the keeper and leaves no problem. An option that takes a value as the command's last
-/// word has none: the test executable ends with an error, and the name ahead of it is refused.
+/// word has none: the test executable ends with an error, and the name ahead of it is refused. It ends
+/// with an error as well for a value of `--test-threads` that is no positive number, as `auto`, so the
+/// name ahead of that word is refused, where the same command with a count leaves no problem.
 #[test]
 fn the_value_of_an_option_of_the_test_executable_answers_for_no_keeper() {
     let unread = format!(
@@ -10797,6 +10822,14 @@ fn the_value_of_an_option_of_the_test_executable_answers_for_no_keeper() {
         (
             format!("-p kestrike --lib -- --logfile {CHURN_CASE}"),
             vec![unnamed.clone(), unread.clone()],
+        ),
+        (
+            format!("-p kestrike --lib -- --exact {CHURN_CASE} --test-threads=auto"),
+            vec![unnamed.clone(), unread.clone()],
+        ),
+        (
+            format!("-p kestrike --lib -- --exact {CHURN_CASE} --test-threads=2"),
+            vec![],
         ),
         (
             format!("-p kestrike --lib -- --exact {CHURN_CASE} --skip"),
@@ -11250,6 +11283,61 @@ fn the_frame_s_declaration_answers_for_no_keeper() {
     assert_eq!(found, rows);
 }
 
+/// The ThreadSanitizer step requires the passing line of the positive case of its run of the filters.
+/// That run holds a test whose name holds the text of a filter and does not hold the text of the
+/// control, which stands on it behind `--skip`. With the registry's rows of the keeper of
+/// [`CHURN_CASE`] gone, that name in the positive case's place is the one name a lane holds of the
+/// keeper. Each row changes the script's own declarations.
+/// - Under the script's filters, whose first takes every test of `storage`, the name answers for its
+///   keeper and leaves no problem. So it does where the one filter that takes it is a text inside the
+///   name, which is no path of a tree.
+/// - Where no filter takes it, the run holds no test of it: the name is refused by the declaration's
+///   variable, and the keeper keeps its problem that no lane names a test of it.
+/// - Where the control's value is a text that the name holds, the skip leaves the test out, and the
+///   name is refused the same way. With the name itself as the control, the control answers for the
+///   keeper, and the positive case alone is refused.
+#[test]
+fn the_positive_case_answers_only_where_the_run_of_the_filters_holds_it() {
+    const ROOT: &str = "TSAN_FILTERS=(storage:: ";
+    let positive = format!("TSAN_POSITIVE={GATE_CASE}");
+    let named = format!("TSAN_POSITIVE={CHURN_CASE}");
+    let own = format!("TSAN_CONTROL={CHURN_CASE}");
+    let unnamed = format!("the module storage::churn_tests:: of storage{NO_LANE}");
+    let unrun = |why: &str| {
+        format!(
+            "scripts/rust-lane.sh declares {CHURN_CASE} as TSAN_POSITIVE, and {why}: the step's run holds no test of that name"
+        )
+    };
+    let untaken = unrun("no filter of TSAN_FILTERS takes it");
+    let skipped = unrun("the skip of TSAN_CONTROL leaves it out");
+    let rows = [
+        (vec![], vec![]),
+        (vec![(ROOT, "TSAN_FILTERS=(churn_tests::pins ")], vec![]),
+        (
+            vec![(ROOT, "TSAN_FILTERS=(")],
+            vec![unnamed.clone(), untaken],
+        ),
+        (
+            vec![(CONTROL, "TSAN_CONTROL=churn_tests::pins_return")],
+            vec![unnamed, skipped.clone()],
+        ),
+        (vec![(CONTROL, own.as_str())], vec![skipped]),
+    ];
+    let found: Vec<_> = rows
+        .iter()
+        .map(|(edits, _)| {
+            let problems = witnessed(|script| {
+                replace_in(script, &positive, &named);
+                for (from, to) in edits {
+                    replace_in(script, from, to);
+                }
+            });
+            (edits.clone(), problems)
+        })
+        .collect();
+    assert_eq!(found, rows);
+}
+
 /// A declaration is an assignment that Bash keeps, in the form of its row: one plain word of
 /// text behind `=` for the control, the positive case and the frame, and a list in parentheses
 /// behind `=` or `+=` for the filters and the litmus list, with assignments alone behind it on
@@ -11261,7 +11349,9 @@ fn the_frame_s_declaration_answers_for_no_keeper() {
 /// no command explains and the keeper keeps its problem:
 /// - an assignment ahead of a command's word, which Bash sets for that command alone, for a
 ///   plain value and for a list;
-/// - a list in the control's place, `+=` on the control, and a plain value added to the filters;
+/// - a list in the control's place, `+=` on the control, and a plain value added to the filters,
+///   which Bash adds to the text of the list's first element, so that it is refused as a second
+///   assignment as well;
 /// - a substitution among a list's elements, whose `)` would end the list early, and a
 ///   substitution as a plain value;
 /// - a further assignment glued behind the list's closing parenthesis, which is no statement
@@ -11291,7 +11381,10 @@ fn a_declaration_is_an_assignment_alone_in_the_form_of_its_row() {
             refused.clone(),
         ),
         (format!("TSAN_CONTROL+={CHURN_CASE}\n"), refused.clone()),
-        (format!("TSAN_FILTERS+={CHURN_CASE}\n"), refused.clone()),
+        (
+            format!("TSAN_FILTERS+={CHURN_CASE}\n"),
+            [&refused[..], &[twice("TSAN_FILTERS")]].concat(),
+        ),
         (
             format!("TSAN_FILTERS+=($( : {CHURN_CASE}; ) index::)\n"),
             refused.clone(),
@@ -11342,8 +11435,10 @@ fn a_declaration_is_an_assignment_alone_in_the_form_of_its_row() {
 /// where it reads no declaration there: with a `;` glued behind the value, with the value of another
 /// variable, as a plain value of a list, which takes the place of its first element, behind another
 /// command of its line, behind an addition to the same list, and as an element's value, whose
-/// subscript holds a pair of brackets of its own or one that the pattern does not read. One in a
-/// comment is none.
+/// subscript holds a pair of brackets of its own or one that the pattern does not read. An addition to
+/// one element is none to the list: Bash adds the text to that element, also where a subscript holds
+/// an assignment of its own, and it takes a plain value added to a list for the list's first element.
+/// One in a comment is none.
 #[test]
 fn a_declaration_that_its_lane_does_not_read_is_a_problem() {
     const BEHIND: &str = "behind the line that dispatches its lane";
@@ -11405,6 +11500,10 @@ fn a_declaration_that_its_lane_does_not_read_is_a_problem() {
             "TSAN_FILTERS",
         ),
         again("TSAN_FILTERS[${a[${b[0]}]}]=index::x\n", "TSAN_FILTERS"),
+        again("TSAN_FILTERS[i[0]=0]+=x\n", "TSAN_FILTERS"),
+        again("TSAN_FILTERS[0]+=x\n", "TSAN_FILTERS"),
+        again("TSAN_FILTERS+=x\n", "TSAN_FILTERS"),
+        again("TSAN_POSITIVE[0]+=x\n", "TSAN_POSITIVE"),
         ("# TSAN_POSITIVE=index::a_case\n", vec![]),
     ];
     let judged = seconds.clone().map(|(line, _)| (line, judged(line)));
@@ -11586,11 +11685,15 @@ fn a_path_inside_a_declared_element_is_no_name_that_the_lane_hands_on() {
 /// - The control runs in the library's executable alone, though it stands behind `--skip` on the
 ///   run of both targets: a test of `storage_unit` in its place is refused, and so is a module
 ///   filter, one above the keeper and the keeper's own prefix alike, since the control is a
-///   test's whole name and no test's name ends in `::`.
+///   test's whole name and no test's name ends in `::`. Either filter is a text that the positive
+///   case's name holds, so the run's skip of it leaves the positive case out, which is refused as
+///   well.
 /// - The positive case and the filters stand on the run of the library's target and
 ///   `storage_unit`: a test of `storage_unit` and a filter of its module pass. The step requires
 ///   the positive case's own passing line, so that name is a test's whole name, and a module
-///   filter in its place is refused.
+///   filter in its place is refused. A filter in the place of the script's first, which takes every
+///   test of `storage`, leaves the positive case to a filter of its own module alone: beside
+///   another one no filter takes it, and it is refused.
 /// - A filter of `storage::readiness` opens the tests of a module of the Loom build alone, so no
 ///   target of the filters' run builds one and the filter is refused with the target that the lists
 ///   name for it. One of `storage::gate` opens tests of the library's target and none of
@@ -11664,6 +11767,13 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
             "{file} names the filter {filter} where its command takes a test's whole name"
         )]
     };
+    let unheld = |why: &str| {
+        format!(
+            "{SCRIPT} declares {GATE_CASE} as TSAN_POSITIVE, and {why}: the step's run holds no test of that name"
+        )
+    };
+    let skipped = unheld("the skip of TSAN_CONTROL leaves it out");
+    let untaken = unheld("no filter of TSAN_FILTERS takes it");
     let rows = [
         (
             SCRIPT,
@@ -11675,13 +11785,13 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
             SCRIPT,
             CONTROL.to_owned(),
             "TSAN_CONTROL=storage::gate::".to_owned(),
-            no_name(SCRIPT, "storage::gate::"),
+            [no_name(SCRIPT, "storage::gate::"), vec![skipped.clone()]].concat(),
         ),
         (
             SCRIPT,
             CONTROL.to_owned(),
             "TSAN_CONTROL=storage::gate::tests::".to_owned(),
-            no_name(SCRIPT, "storage::gate::tests::"),
+            [no_name(SCRIPT, "storage::gate::tests::"), vec![skipped]].concat(),
         ),
         (
             SCRIPT,
@@ -11699,15 +11809,18 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
             SCRIPT,
             "TSAN_FILTERS=(storage:: ".to_owned(),
             "TSAN_FILTERS=(storage::hit_tests:: ".to_owned(),
-            vec![],
+            vec![untaken.clone()],
         ),
         (
             SCRIPT,
             "TSAN_FILTERS=(storage:: ".to_owned(),
             "TSAN_FILTERS=(storage::readiness:: ".to_owned(),
-            vec![format!(
-                "{SCRIPT} names the filter storage::readiness::, which opens no test of storage_unit"
-            )],
+            vec![
+                format!(
+                    "{SCRIPT} names the filter storage::readiness::, which opens no test of storage_unit"
+                ),
+                untaken,
+            ],
         ),
         (
             SCRIPT,
@@ -11986,20 +12099,35 @@ fn a_command_behind_a_hash_that_opens_a_word_answers_for_no_keeper() {
 /// Bash runs a Cargo command that stands on a line only where the words ahead of `cargo` run what
 /// follows them. With the registry's rows of the keeper of [`CHURN_CASE`] gone, each line names a test
 /// of it behind such words.
-/// - Run, with no problem: behind assignments; behind the script's `step` or `judged` with a name,
-///   its `deadline` with a limit and an `env` with its operands; and behind the operator that ends
-///   another command.
+/// - Run, with no problem: behind assignments, one of Cargo's own settings among them; behind the
+///   script's `step` or `judged` with a name, its `deadline` with a limit and an `env` with its
+///   operands, options first; and behind the operator that ends another command, which Bash passes:
+///   `true` ahead of `&&` and `false` ahead of `||`.
 /// - Not run, so that the name is refused and the keeper keeps its problem: as the words that `printf`
 ///   formats and `echo` prints, where `cargo` is the value of `env`'s `-u` or the file of a
 ///   redirection, and behind an assignment that `step` takes for the command's name.
+/// - Not run either: behind an `env` whose option stands behind an assignment, where `env` takes
+///   `-u` for the command's name and starts no Cargo.
+/// - Run by Bash and read as no command: on a line with an assignment ahead of the command, the line's,
+///   `env`'s or one that `export` makes for the commands behind it, to a variable from which Cargo takes
+///   flags for the compiler. Cargo then builds another crate than the one whose
+///   lists judge the name, as the Loom build, which leaves whole modules out, and passes with no
+///   test run.
+/// - Never reached: behind `false` ahead of `&&`, and behind `true` or `:` ahead of `||`, with
+///   operands, behind an assignment, glued to the command ahead of it and with a command that passes
+///   between the two.
 #[test]
 fn a_command_that_the_words_ahead_of_it_do_not_run_answers_for_no_keeper() {
     const COMMAND: &str = "cargo test -p kestrike --lib -- --exact";
     let run = [
         "FLAG=on ",
+        "CARGO_TERM_COLOR=never ",
         "step extra deadline 1m env -u RUSTFLAGS FLAG=on ",
+        "step extra env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS FLAG=on OTHER=off ",
         "judged seen ",
         "true && ",
+        "false || ",
+        "echo x 2>&1 && ",
     ];
     let refused = vec![
         format!("the module storage::churn_tests:: of storage{NO_LANE}"),
@@ -12013,6 +12141,23 @@ fn a_command_that_the_words_ahead_of_it_do_not_run_answers_for_no_keeper() {
         "step extra env -u ",
         "echo x >& ",
         "step extra FLAG=on ",
+        "step extra env FLAG=on -u RUSTFLAGS ",
+        "env -u RUSTFLAGS FLAG=on -u CARGO_ENCODED_RUSTFLAGS ",
+        "RUSTFLAGS='--cfg loom' ",
+        "FLAG=on RUSTFLAGS=--cfg=loom ",
+        "CARGO_ENCODED_RUSTFLAGS=--cfg=loom ",
+        "CARGO_BUILD_RUSTFLAGS=--cfg=loom ",
+        "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=--cfg=loom ",
+        "step extra deadline 1m env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS='--cfg loom' ",
+        "export RUSTFLAGS='--cfg loom'; ",
+        "false && ",
+        "true || ",
+        ": || ",
+        "false with operands && ",
+        "FLAG=on false && ",
+        "echo x;false && ",
+        "false 2>&1 && ",
+        "false && true && ",
     ];
     let rows: Vec<_> = (run.iter().map(|ahead| (*ahead, vec![])))
         .chain(not_run.iter().map(|ahead| (*ahead, refused.clone())))

@@ -5579,24 +5579,27 @@ static DOC_COUNT: LazyLock<Regex> = LazyLock::new(|| compiled(r#"^:[0-9]+['"]\)?
 
 /// `CARGO_LIST` matches the text between the parentheses of an array that holds a Cargo command up to
 /// its word `cargo`. Group 1 is an `env` that opens it, and group 2 the operands ahead of the
-/// command's word: any options `-u NAME`, words `"$NAME"` and assignments of a name or of `"$NAME"`.
+/// command's word, in the order in which `env` reads them: first any options `-u NAME`, and behind
+/// them words `"$NAME"` and assignments of a name or of `"$NAME"`. `env` ends its options at the
+/// first operand that is none, so behind an assignment it takes `-u` for the command's name.
 /// At the end stands `cargo`, `cargo` with a
 /// toolchain word of the form `"+$NAME"`, or `"${NAME[@]}"`, whose name is group 3.
 static CARGO_LIST: LazyLock<Regex> = LazyLock::new(|| {
     let name = "[0-9A-Za-z_]+";
     compiled(&format!(
-        r#"^\s*(env\s+)?((?:(?:-u\s+{name}|"\${name}"|{name}=(?:{name}|"\${name}"))\s+)*)(?:cargo(?:\s+"\+\${name}")?|"\$\{{({name})\[@\]\}}")\s*$"#
+        r#"^\s*(env\s+)?((?:-u\s+{name}\s+)*(?:(?:"\${name}"|{name}=(?:{name}|"\${name}"))\s+)*)(?:cargo(?:\s+"\+\${name}")?|"\$\{{({name})\[@\]\}}")\s*$"#
     ))
 });
 
 /// `assignment` is the pattern of an assignment to a variable of `names`, one name or several with `|`
 /// between them, or to an element of it, at a line's start or behind a blank or an operator. Group 1
-/// is the name, and group 2 the `+` of an addition. An element's subscript is read with one pair of
+/// is the name, group 2 an element's subscript, group 3 the `+` of an addition and group 4, behind a
+/// `=`, the `(` that opens a list or nothing. An element's subscript is read with one pair of
 /// brackets inside it, as in `NAME[${#NAME[@]}]=`. A `[` behind the name that opens no such subscript
 /// ahead of the `=` matches as well, with no `+`: what the pattern cannot read counts as an
 /// assignment with `=`.
 fn assignment(names: &str) -> String {
-    format!(r"(?:^|[\s;&|(])({names})(?:\[(?:[^\[\]]|\[[^\]]*\])*\])?(\+?)(?:=|\[)")
+    format!(r"(?:^|[\s;&|(])({names})(\[(?:[^\[\]]|\[[^\]]*\])*\])?(\+?)(?:=(\(?)|\[)")
 }
 
 /// `ASSIGNED` matches an assignment to a variable of [`DECLARED`], by [`assignment`].
@@ -5605,23 +5608,39 @@ static ASSIGNED: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&assignment(&names.join("|")))
 });
 
+/// `adds` is true where `found`, a match of [`assignment`], adds to its variable and leaves what the
+/// variable held: a `+=` with no subscript, which for `list`, a variable that its lane reads as a
+/// list, opens a list with `(`. Every other match puts a value in the place of one that stood. A
+/// `+=` to one element adds to that element's text, and Bash takes a `+=` of a plain value to a
+/// list for its first element, so of `NAME=(a b)` and `NAME+=x` it keeps `ax` and `b`.
+fn adds(found: &regex::Captures<'_>, list: bool) -> bool {
+    let opened = found.get(4).is_some_and(|open| !open.is_empty());
+    found.get(2).is_none() && &found[3] == "+" && (opened || !list)
+}
+
 /// `holds_cargo` is true where the array `name` of `script`, the code of the lane script's lines, holds
 /// a Cargo command up to its word `cargo`, so that each word behind the array is one of Cargo's own. The
-/// script assigns the array once, by a list that [`CARGO_LIST`] matches, and so each array that such a
-/// list ends in. Operands ahead of `cargo` are `env`'s: a list holds them only behind an `env` of its own
+/// script assigns the array once, by a bare `NAME=(` and a list that [`CARGO_LIST`] matches, and so each
+/// array that such a list ends in. The one place that [`assignment`] finds for the name is that form:
+/// an element's assignment, an addition and a `[` that the pattern does not read are places as well,
+/// and none of them makes the array a command, so text as `NAME[(cargo)]` is no list of it.
+/// Operands ahead of `cargo` are `env`'s: a list holds them only behind an `env` of its own
 /// or of a list that ends in it, since Bash takes an expanded `NAME=VALUE` that opens a command for the
 /// command's name. A variable that a list names is not followed, and no command that fills an array
-/// otherwise, as `read -a`, is seen.
+/// otherwise, as `read -a`, is seen. The pattern reads the code as text, so it takes a `NAME=(` inside
+/// quotes for an assignment too.
 fn holds_cargo(script: &str, name: &str) -> bool {
     let (mut name, mut seen, mut env) = (name, BTreeSet::new(), false);
     while seen.insert(name) {
-        let assigned = compiled(&format!(r"{}(?:\(([^()]*)\))?", assignment(name)));
+        let assigned = compiled(&format!(r"{}(?:([^()]*)\))?", assignment(name)));
         let mut places = assigned.captures_iter(script);
         let (Some(place), None) = (places.next(), places.next()) else {
             return false;
         };
-        let list = place.get(3).map(|list| list.as_str());
-        let Some(list) = list.and_then(|list| CARGO_LIST.captures(list)) else {
+        let bare = place.get(2).is_none() && place[3].is_empty();
+        let opened = place.get(4).is_some_and(|open| !open.is_empty());
+        let list = place.get(5).filter(|_| bare && opened);
+        let Some(list) = list.and_then(|list| CARGO_LIST.captures(list.as_str())) else {
             return false;
         };
         env |= list.get(1).is_some();
@@ -6343,7 +6362,7 @@ const SEARCHED: &str = "a report";
 /// holds no row for a target that the lane script hands no name to.
 const DECLARED: [Declared; 5] = [
     (
-        "TSAN_FILTERS",
+        FILTERS,
         &["storage_unit", "cell_unit"],
         false,
         true,
@@ -6351,37 +6370,55 @@ const DECLARED: [Declared; 5] = [
         Some(false),
     ),
     (
-        "TSAN_POSITIVE",
+        POSITIVE,
         &["storage_unit", "cell_unit"],
         true,
         false,
         "tsan",
         Some(false),
     ),
-    ("TSAN_CONTROL", &[], true, false, "tsan", Some(false)),
+    (CONTROL, &[], true, false, "tsan", Some(false)),
     ("TSAN_FRAME", &[SEARCHED], false, false, "tsan", None),
     (LITMUS, &[], true, true, "litmus", Some(true)),
 ];
 
+/// The lane script's list of the filters of its ThreadSanitizer step's run, as a row of [`DECLARED`]
+/// names it.
+const FILTERS: &str = "TSAN_FILTERS";
+
+/// The lane script's name of the test whose passing line the ThreadSanitizer step requires of that
+/// run's output.
+const POSITIVE: &str = "TSAN_POSITIVE";
+
+/// The lane script's name of the ThreadSanitizer step's control, which stands on the run of the
+/// filters behind `--skip`.
+const CONTROL: &str = "TSAN_CONTROL";
+
 /// The lane script's list of its litmus step's loops, as a row of [`DECLARED`] names it.
 const LITMUS: &str = "LITMUS_TESTS";
 
-/// `first_field` is true where `path`, a path in the text of `word`, is what the lane hands on of that
-/// word, an element of the declaration of `row`. The path opens the element, and the element ends
-/// behind it. Of an entry of [`LITMUS`] the lane takes `${entry%% *}`, the entry's text ahead of its
-/// first space, so there a space can follow the path as well. The word that opens a declaration holds
-/// the row's name and `=`, or `=(` or `+=(` of a list, ahead of its element, and the one that closes
-/// a list holds a `)` behind it: neither is text of the element.
-fn first_field(row: &Declared, word: &Word, path: &regex::Match<'_>) -> bool {
+/// `element` returns the place, in the text of `word`, of what the lane hands on of that word, a word
+/// of the declaration of `row`. The word that opens a declaration holds the row's name and `=`, or
+/// `=(` or `+=(` of a list, ahead of its element, and the one that closes a list holds a `)` behind
+/// it: neither is text of the element.
+fn element(row: &Declared, word: &Word) -> Range<usize> {
     let opening = if row.3 { "=(" } else { "=" };
     let opens = !row.3 || word.shell.starts_with('(');
     let value = word.text.strip_prefix(row.0).filter(|_| opens);
     let value = value.and_then(|value| value.trim_start_matches('+').strip_prefix(opening));
-    let element = value.unwrap_or(&word.text);
-    let behind = &word.text[path.end()..];
-    let closing = behind == ")" && word.shell.ends_with(')');
-    let label = row.0 == LITMUS && behind.starts_with(' ');
-    path.start() == word.text.len() - element.len() && (behind.is_empty() || label || closing)
+    let start = word.text.len() - value.map_or(word.text.len(), str::len);
+    let closes = word.shell.ends_with(')') && word.text[start..].ends_with(')');
+    start..word.text.len() - usize::from(closes)
+}
+
+/// `first_field` is true where `path`, a path in the text of `word`, is what the lane hands on of that
+/// word, an element of the declaration of `row`. The path opens the [`element`], and the element ends
+/// behind it. Of an entry of [`LITMUS`] the lane takes `${entry%% *}`, the entry's text ahead of its
+/// first space, so there a space can follow the path as well.
+fn first_field(row: &Declared, word: &Word, path: &regex::Match<'_>) -> bool {
+    let element = element(row, word);
+    let label = row.0 == LITMUS && word.text[path.end()..].starts_with(' ');
+    path.start() == element.start && (path.end() == element.end || label)
 }
 
 /// `REPLAY` names the constant of the keyops driver whose value the driver's replay runs: a
@@ -6600,15 +6637,68 @@ const VALUED: [&str; 6] = [
     "--shuffle-seed",
 ];
 
+/// `BUILD_FLAGS` ends the name of each variable from which Cargo takes flags for the compiler:
+/// `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS` and
+/// `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`.
+const BUILD_FLAGS: &str = "RUSTFLAGS";
+
+/// `flagged` is true where the text of `word` assigns a variable of [`BUILD_FLAGS`], with `=` or
+/// `+=`: as an assignment of its line, as an operand of `env`, and as the operand of a command that
+/// sets it for the commands behind it, as `export`.
+fn flagged(word: &Word) -> bool {
+    let name = word.text.split_once('=').map(|(name, _)| name);
+    name.is_some_and(|name| name.trim_end_matches('+').ends_with(BUILD_FLAGS))
+}
+
+/// `unpassed` is true where `ahead`, words of `code`, one line's code, hold a command that Bash never
+/// passes: `false` ahead of a `&&`, or `true` or `:` ahead of a `||`. The command is the first word
+/// that is no assignment between that operator and the `;`, `&` or `|` ahead of it, whatever
+/// operands it has, and a `&` or `|` of a redirection, as in `2>&1`, ends no command. The function
+/// knows these three words alone and follows no group: it answers yes for the whole line, also where
+/// a later `;` or operator of the other kind lets Bash reach the words behind it, and no for a
+/// command that fails or passes always under another name, as `! true` and `exit`.
+fn unpassed(code: &str, ahead: &[Word]) -> bool {
+    let marks = ahead
+        .iter()
+        .flat_map(|word| word.shell.chars().zip(word.marks.iter().copied()));
+    let marks: Vec<(char, usize)> = marks
+        .filter(|(mark, at)| {
+            let redirects = code[..*at].ends_with(['<', '>']) || code[at + 1..].starts_with('>');
+            *mark == ';' || (matches!(mark, '&' | '|') && !redirects)
+        })
+        .collect();
+    let (mut start, mut at) = (0, 0);
+    while let Some((mark, place)) = marks.get(at).copied() {
+        let doubled = mark != ';' && marks.get(at + 1) == Some(&(mark, place + 1));
+        if doubled {
+            let command = &code[start..place];
+            let words = shell_words(command);
+            let named = words.iter().find(|word| !assigns(command, word));
+            let name = named.map_or("", |word| word.text.as_str());
+            if (mark == '&' && name == "false") || (mark == '|' && matches!(name, "true" | ":")) {
+                return true;
+            }
+        }
+        at += 1 + usize::from(doubled);
+        start = place + 1 + usize::from(doubled);
+    }
+    false
+}
+
 /// `runs` is true where Bash runs the command behind `ahead`, the words of `code`, one line's code,
 /// ahead of it. It reads the words behind the last one that ends another command, which ends in `;`,
 /// `&` or `|` and in no redirection's `<&`, `>&` or `>|`. Each of them
 /// is text alone. They stand in this order, and each part can be left out: assignments;
 /// the lane script's `step` or `judged` with a name; its `deadline` with a limit; and `env` with
-/// operands, which are options `-u NAME` and assignments. Every other word, as `printf` and `echo`,
+/// operands in the order in which `env` reads them, first options `-u NAME` and behind them
+/// assignments. `env` ends its options at the first assignment and takes a `-u` behind one for the
+/// command's name. Every other word, as `printf` and `echo`,
 /// takes the command for its own operands, or runs it in a form that the lane script does not use, as
-/// `exec` and `then`: the function answers no for both. It judges the line alone, so it sees no
-/// command that an earlier line leaves open.
+/// `exec` and `then`: the function answers no for both. It answers no as well for two lines that
+/// leave the build or the run other than [`cargo_test`] reads them: one with a word ahead of the
+/// command that is [`flagged`], which builds the crate with other flags than the ones whose lists
+/// judge the name, and one that is [`unpassed`]. It judges the line alone, so it sees no
+/// command that an earlier line leaves open and no flag that an earlier line exports.
 fn runs(code: &str, ahead: &[Word]) -> bool {
     let ends = |word: &Word| {
         let redirection = ["<&", ">&", ">|"]
@@ -6616,6 +6706,9 @@ fn runs(code: &str, ahead: &[Word]) -> bool {
             .any(|open| word.shell.ends_with(open));
         word.closes(&[';', '&', '|']) && !redirection
     };
+    if unpassed(code, ahead) || ahead.iter().any(flagged) {
+        return false;
+    }
     let own = ahead.iter().rposition(ends);
     let own = &ahead[own.map_or(0, |at| at + 1)..];
     let mut rest = own.iter().peekable();
@@ -6627,11 +6720,12 @@ fn runs(code: &str, ahead: &[Word]) -> bool {
         }
     }
     if rest.next_if(|word| word.text == "env").is_some() {
-        while let Some(word) = rest.next_if(|word| word.text == "-u" || assigns(code, word)) {
-            if word.text == "-u" && rest.next().is_none() {
+        while rest.next_if(|word| word.text == "-u").is_some() {
+            if rest.next().is_none() {
                 return false;
             }
         }
+        while rest.next_if(|word| assigns(code, word)).is_some() {}
     }
     rest.next().is_none() && own.iter().all(|word| word.shell.is_empty())
 }
@@ -6673,7 +6767,10 @@ fn runs(code: &str, ahead: &[Word]) -> bool {
 /// command's `--` an option of [`VALUED`] takes the next word as its value, whatever that word
 /// is: the reader takes no command in which such an option is the last word, where the test executable
 /// ends with an error, or stands directly ahead of a word that
-/// opens with `-`, so it reads no option's value as `--skip` or `--exact`. Each other name keeps
+/// opens with `-`, so it reads no option's value as `--skip` or `--exact`. The value of
+/// `--test-threads`, the next word or one joined with `=`, is a positive number as the test
+/// executable parses one: for every other value, as `auto` and `0`, it ends with an error and runs
+/// no test, so the reader takes no such command. Each other name keeps
 /// its own judgment, which [`script_names`] makes. The names of a command of the kernel package with
 /// a `--skip` and no `--exact` are
 /// [`Reach::Unread`]: the skip can leave out each test that such a name opens.
@@ -6784,6 +6881,16 @@ fn cargo_test(code: &str, words: &[Word]) -> Option<CargoTest> {
     if words[names..].windows(2).any(taken) || words[names..].last().is_some_and(valued) {
         return None;
     }
+    let behind = &words[names..];
+    let joined = behind
+        .iter()
+        .filter_map(|word| word.text.strip_prefix("--test-threads="));
+    let apart = behind.windows(2);
+    let apart = apart.filter(|pair| pair[0].text == "--test-threads");
+    let mut threads = joined.chain(apart.map(|pair| pair[1].text.as_str()));
+    if !threads.all(|count| count.parse::<NonZero<usize>>().is_ok()) {
+        return None;
+    }
     let exact = words[names..].iter().any(|word| word.text == "--exact");
     let skips = words[names..].windows(2);
     let skips = skips.filter(|pair| pair[0].text == "--skip");
@@ -6879,15 +6986,26 @@ fn cargo_test(code: &str, words: &[Word]) -> Option<CargoTest> {
 /// an earlier one of the same name are refused: each gives one problem,
 /// and each path of it, on every line of a list, is [`Reach::Unread`]. The assignments are counted by
 /// [`ASSIGNED`] in the code of each line outside the lists, so a `=` is refused also where
-/// [`declared`] takes no declaration from it. The reader
+/// [`declared`] takes no declaration from it, and so is each assignment behind an earlier one that
+/// does not add to its variable as a whole ([`adds`]): one to an element, with `=` or `+=`, and a `+=`
+/// of a plain value to a list. The reader
 /// sees no function and no compound command around a declaration, and no value that `unset`, `read`
 /// or a name reference changes.
+///
+/// The positive case is held to the run that has to pass it. The step hands the elements of
+/// [`FILTERS`] to that run as filters and the value of [`CONTROL`] behind `--skip`, with no `--exact`,
+/// so the run holds a test whose name holds a filter's text and does not hold the skip's. A name of
+/// [`POSITIVE`] that holds no element of a declaration of the filters that counts, or that holds the
+/// value of such a declaration of the control, is returned as no name and is one of the problems. An
+/// element with no text is no filter to the reader, and it reads no element that a declaration does
+/// not count, as one behind an expansion.
 ///
 /// A string of the driver is searched by its value, each escape and each continued line taken by
 /// [`cfg_value`]. A `concat!` of literals there ([`joined`]) is a fault: each of its pieces would be
 /// judged as a name of its own.
 fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
     let (mut names, mut problems) = (Vec::new(), Vec::new());
+    let (mut filters, mut skips, mut positives) = (Vec::new(), Vec::new(), Vec::new());
     let mut listing: Option<Listing> = None;
     let mut assigned = BTreeSet::new();
     let script = read(&top.join(LANE_SCRIPT))?;
@@ -6920,8 +7038,10 @@ fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
         let mut again = BTreeSet::new();
         let closes = |found: &Listing| found.close == Some(place);
         if begins || listing.as_ref().is_some_and(closes) {
-            for (_, [name, added]) in ASSIGNED.captures_iter(code).map(|found| found.extract()) {
-                if !assigned.insert(name) && added.is_empty() {
+            for found in ASSIGNED.captures_iter(code) {
+                let name = found.get(1).map_or("", |name| name.as_str());
+                let list = DECLARED.iter().any(|row| row.0 == name && row.3);
+                if !assigned.insert(name) && !adds(&found, list) {
                     again.insert(name);
                 }
             }
@@ -6959,6 +7079,14 @@ fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
         for (at, word) in words.iter().enumerate() {
             let spot = (place, word.range.end);
             let listed = listing.as_ref().filter(|found| spot <= found.end);
+            if let Some(found) = listed.filter(|found| found.kept) {
+                let handed = &word.text[element(&found.row, word)];
+                match found.row.0 {
+                    FILTERS if !handed.is_empty() => filters.push(Text::from(handed)),
+                    CONTROL => skips.push(Text::from(handed)),
+                    _ => {}
+                }
+            }
             let own = || {
                 let inside = |path: &&regex::Match<'_>| word.range.contains(&path.start());
                 written.iter().filter(inside)
@@ -6984,6 +7112,9 @@ fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
                 let (reach, exact, ignored) = match (listed, named) {
                     (None, _) if case => continue,
                     (Some(found), _) if found.kept && first_field(&found.row, word, &path) => {
+                        if found.row.0 == POSITIVE {
+                            positives.push(names.len());
+                        }
                         (Reach::library(found.row.1), found.row.2, found.row.5)
                     }
                     (_, Some(command))
@@ -7003,6 +7134,29 @@ fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
                 });
             }
         }
+    }
+    // The run of the filters holds the positive case only where a filter takes it and the skip of the
+    // control leaves it in, and the step requires the case's passing line of that run.
+    for at in positives.into_iter().rev() {
+        let holds = |part: &Text| names[at].name.contains(part);
+        let why = if skips.iter().any(holds) {
+            text!(", and the skip of ", CONTROL, " leaves it out")
+        } else if filters.iter().any(holds) {
+            continue;
+        } else {
+            text!(", and no filter of ", FILTERS, " takes it")
+        };
+        let name = names.remove(at).name;
+        let unrun = ": the step's run holds no test of that name";
+        problems.push(text!(
+            LANE_SCRIPT,
+            " declares ",
+            name,
+            " as ",
+            POSITIVE,
+            why,
+            unrun
+        ));
     }
     let path = top.join(KEYOPS_DRIVER);
     let driver = rust_source(&path)?;
