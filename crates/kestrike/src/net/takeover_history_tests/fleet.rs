@@ -122,7 +122,6 @@ use super::super::fetch::{Decider, Outcome as Fetched};
 use super::super::requests::RequestId;
 use super::cycles::{Plant as CyclePlant, Verdict, hex};
 use super::deposed_commands::slot_units_read;
-use super::stale_owner::removal;
 use super::{
     FleetDuties, GetEnd, GetRecord, Grounds, Inline, Pools, ROUND_US, Serving, Source, WINDOW,
     World, accepted_by, activate, closed, commands_step, content, first, honest, release_clock,
@@ -1716,8 +1715,8 @@ pub(crate) struct ShardReport {
     pub(crate) neighbour: Neighbour,
     /// The object each GET offered to the shard during another shard's recovery named, in send order.
     pub(crate) requested: Vec<u8>,
-    /// The objects whose INVALIDATE a tenure of the shard acknowledged, and those whose unacknowledged one took effect
-    /// when its tenure closed ([`Cell::settle_held`], [`Cell::settle_removed`]).
+    /// The objects whose INVALIDATE a tenure of the shard acknowledged, and those whose unacknowledged one a coverage
+    /// page held when its tenure closed ([`Cell::settle_held`]).
     pub(crate) invalidated: BTreeSet<u8>,
     pub(crate) unserved: Vec<(Tenure, u8)>,
     /// The Reservation Reports logged on the shard's reservation table while each of its tenures served, counted once
@@ -3676,23 +3675,11 @@ impl Cell {
 
     /// Ends `serving`'s tenure in the cell's account: samples its device capture, counts a flip request its
     /// authority latched, settles the INVALIDATEs the tenure held and never acknowledged against the coverage pages
-    /// committed under its fence and then against the removal records of its suffix on the media
-    /// ([`Cell::settle_removed`]), adds the Reports the volume's table logged since the tenure started and, when
+    /// committed under its fence, adds the Reports the volume's table logged since the tenure started and, when
     /// `counted`, counts an authority that no longer reads `Serving`. A caller counts a tenure whose client session
     /// opened and that no fault deposed. A tenure whose duties named an exit closes uncounted at every caller,
-    /// whatever `counted` reads: the close lists the exit, and `hosts::unscripted_exit` judges it. No device round of
-    /// the tenure runs behind this close; a caller that drains the device behind it takes
-    /// [`Cell::close_ahead_of_drain`].
+    /// whatever `counted` reads: the close lists the exit, and `hosts::unscripted_exit` judges it.
     fn close(&mut self, serving: &Serving<'_>, counted: bool) {
-        let uncovered = self.close_ahead_of_drain(serving, counted);
-        self.settle_removed(serving.tenure, uncovered);
-    }
-
-    /// [`Cell::close`] for a tenure whose device a drain still runs, which can land a removal record that a
-    /// successor's load reads: it reads no record and returns the object of each INVALIDATE that no coverage page
-    /// settled. The caller hands them to [`Cell::settle_removed`] behind the drain.
-    #[must_use = "an object that no page covers is settled behind the drain"]
-    fn close_ahead_of_drain(&mut self, serving: &Serving<'_>, counted: bool) -> Vec<u8> {
         closed(&self.world, serving);
         let opened = (serving.duties.as_ref())
             .is_some_and(|d| d.open() == crate::host::duties::Open::Opened);
@@ -3715,7 +3702,7 @@ impl Cell {
         if serving.recovery_line.is_some() {
             self.lines.push(serving.tenure);
         }
-        let uncovered = self.settle_held(serving.tenure);
+        self.settle_held(serving.tenure);
         self.reports += serving.registry.borrow().reports() - serving.reports_from;
         let authority = serving.owner.authority_report();
         ended::closed(serving, &authority);
@@ -3726,7 +3713,6 @@ impl Cell {
         }
         let unnamed = serving.duty_exit.is_none();
         self.withdrawals += usize::from(counted && unnamed && authority.state != State::Serving);
-        uncovered
     }
 
     fn count_flip(
@@ -3761,12 +3747,12 @@ impl Cell {
     /// the key is held (`Coverage::excludes`), and a saturated page excludes every key on it. A version the coverage
     /// refuses is no evidence. A later version, such as a successor's fence, does not hide an earlier one. Each object
     /// such a version excludes leaves the retained set, and the history records its INVALIDATE as unanswered and covered
-    /// by the page: the page shows the exclusion, and no client read an acknowledgment. Returns the object of each
-    /// INVALIDATE that no version covers, which the pages leave retained.
-    fn settle_held(&mut self, tenure: Tenure) -> Vec<u8> {
+    /// by the page, for the entry that the cover takes out ([`Cell::covered_label`]): the page shows the exclusion, and
+    /// no client read an acknowledgment. An INVALIDATE no version covers leaves its object retained, whatever the media
+    /// hold of its removal.
+    fn settle_held(&mut self, tenure: Tenure) {
         use crate::failover::records::CoveragePage;
         use crate::storage::page_coverage::{decode_entries, page_of};
-        let mut uncovered = Vec::new();
         let (held, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.unsettled)
             .into_iter()
             .partition(|entry| entry.2 == tenure);
@@ -3796,9 +3782,6 @@ impl Cell {
                     covered |= (entries.iter().flatten()).any(|(of, _)| *of == key);
                 }
             }
-            if !covered && !saturated {
-                uncovered.push(n);
-            }
             // The history holds the INVALIDATE of an object the world knows; the drawn cycles' fresh keys, which no
             // FILL published, leave no object to judge.
             let known = self.world.objects.iter().any(|object| object.n == n);
@@ -3816,53 +3799,41 @@ impl Cell {
             excluded.dedup();
             for m in excluded {
                 if self.invalidated.insert(m) {
+                    let label = self.covered_label(m);
                     self.world.events.push(super::Event::Unanswered {
                         n: m,
-                        label: first(m),
+                        label,
                         tenure,
                         left: Some(super::Left::Covered),
                     });
                 }
             }
         }
-        uncovered
     }
 
-    /// Resolves the INVALIDATEs of the objects `uncovered`, which `tenure` held and no coverage page covers
-    /// ([`Cell::settle_held`]), by the removal records on the media: of all of them or of none. Where the tenure's suffix
-    /// holds the record of an object's removal whole where a warm load reads it ([`removal`]), the load leaves the object
-    /// out. Where that holds for every one of the objects, each leaves the retained set, and the history records its
-    /// INVALIDATE as unanswered with its record. Where it fails for one, all stay retained. The caller runs no device round
-    /// of the tenure behind this read.
-    ///
-    /// A run may pass only where each INVALIDATE that its tenure held left a fact that a later hit of the object would
-    /// break. [`removal`] can give `None` for a record that a right load applies, such as one behind a valid pad. A set that
-    /// asked for that object and left another out would pass a successor that stopped ahead of the record and served the
-    /// object. So a right load that leaves out a part of the objects, or all of them where this read meets a part of the
-    /// records, reads short too.
-    ///
-    /// The record names the entry that the first checkpoint captured. So an object that the history publishes more than
-    /// once stays retained whatever the media holds, and it bars no other: a later entry whose INSERT is durable is the
-    /// successor's to serve, and the set that asks for no object of its key would pass a successor that dropped it. A right
-    /// load that finds the later INSERT not durable then reads short. An object that the history never published, a fresh
-    /// key of the drawn cycles, is in no set and bars none either.
-    fn settle_removed(&mut self, tenure: Tenure, uncovered: Vec<u8>) {
-        let once = |&n: &u8| {
-            let published = |event: &&super::Event| matches!(event, super::Event::Publish { n: of, .. } if *of == n);
-            self.world.events.iter().filter(published).count() == 1
+    /// The label of the entry of object `n` that its page's cover takes out of a load: that of the history's last
+    /// `Captured` row of the object under the cut of the checkpoint that the shard's record names, where the cover
+    /// excludes that row's version ([`Cell::excludes`]), and the object's first label where no such row stands.
+    fn covered_label(&self, n: u8) -> crate::oracle::Label {
+        use super::Event;
+        let named = self.world.checkpoint_named();
+        let cut = (self.world.cuts.iter()).find(|(of, _)| Some(*of) == named);
+        let captured = |event: &Event| match event {
+            Event::Captured {
+                n: of,
+                label,
+                cut: under,
+                version,
+                ..
+            } if *of == n && cut.is_some_and(|(_, cut)| cut == under) => Some((*label, *version)),
+            _ => None,
         };
-        let removed = |n| removal(&self.world, tenure, n).map(|frozen| (n, frozen));
-        let removed: Option<Vec<_>> = uncovered.into_iter().filter(once).map(removed).collect();
-        for (n, frozen) in removed.into_iter().flatten() {
-            if self.invalidated.insert(n) {
-                self.world.events.push(super::Event::Unanswered {
-                    n,
-                    label: first(n),
-                    tenure,
-                    left: Some(super::Left::Removed { frozen }),
-                });
-            }
-        }
+        let excluded = |&(_, version): &(_, u64)| {
+            let version = crate::storage::CacheVersion(version);
+            self.saturated.contains(&n) || super::interval().contains(version)
+        };
+        let row = self.world.events.iter().rev().find_map(captured);
+        row.filter(excluded).map_or(first(n), |(label, _)| label)
     }
 
     /// Each checkpoint whose capture the World recorded, with the count of `Captured` rows under its cut, one row an
@@ -3893,9 +3864,9 @@ impl Cell {
     }
 
     /// `opened` returns one row for each recorded capture whose publisher activated from a recorded cut and whose
-    /// capture precedes the first subsequent `Publish`, `Invalidate` or `Evict` event, or `Unanswered` one that left an
-    /// exclusion on a coverage page or a removal record, if any. An INVALIDATE that left neither takes no entry out, so the
-    /// capture behind it owes what it would owe without it.
+    /// capture precedes the first subsequent `Publish`, `Invalidate` or `Evict` event, or `Unanswered` one that a
+    /// coverage page holds, if any. An INVALIDATE that left no exclusion there takes no entry out, so the capture
+    /// behind it owes what it would owe without it. No event of a cell names a removal record.
     ///
     /// An entry is an object under its label, with the version it was captured at. The restored checkpoint's entries are
     /// its own rows and each fill that the history joins to it, and the new one's are its own rows alone. These hold of
@@ -3904,8 +3875,9 @@ impl Cell {
     /// - An entry that the new one lacks has a publication ahead of the activation and one of two grounds. A row tells of
     ///   an INVALIDATE of its object, and the coverage page that the load read excludes its version
     ///   ([`Cell::page_excludes`]). Or, behind its last publication, a removal of its label stands whole in the suffix that
-    ///   the load replayed: one that [`Cell::settle_removed`] read for the restored checkpoint's publisher or a later
-    ///   tenure, or one that the cell was seeded with.
+    ///   the load replayed: one that the row of an unanswered INVALIDATE names (`Left::Removed`) for the restored
+    ///   checkpoint's publisher or a later tenure, or one that the cell was seeded with. No run that the fleet plays writes
+    ///   such a row of an INVALIDATE, and a case lays it by hand.
     /// - An entry of the new one has a publication ahead of the activation, no ground, and no INVALIDATE of its object behind
     ///   that publication. The new one's entries are those that the load restored.
     /// - The numbers fit: the entries that both hold, one for each object that an INVALIDATE ended and the load leaves out,
@@ -3942,10 +3914,7 @@ impl Cell {
             };
             let change = |event: &Event| match event {
                 Event::Publish { .. } | Event::Invalidate { .. } | Event::Evict { .. } => true,
-                Event::Unanswered { left, .. } => {
-                    use super::Left::{Covered, Removed};
-                    matches!(left, Some(Covered | Removed { .. }))
-                }
+                Event::Unanswered { left, .. } => *left == Some(super::Left::Covered),
                 _ => false,
             };
             if events[activated..at].iter().any(change) {
@@ -5944,8 +5913,7 @@ impl<'c> Fleet<'c> {
 
     /// Ends `serving`, a tenure of cell `at`, as `serve` ends its process at an exit: the cell's close, then
     /// `serve::teardown`, which closes the owner and drains it inside [`TEARDOWN_ROUNDS`] while the drain's device
-    /// rounds run and end with one more sample of the device (`Serving::tear_down`). Each INVALIDATE that the tenure
-    /// held and no coverage page covers settles behind the drain ([`Cell::settle_removed`]). Lists the tenure in
+    /// rounds run and end with one more sample of the device (`Serving::tear_down`). Lists the tenure in
     /// [`DutyLog::torn`] and returns whether the owner shut down with its parts returned. The close counts no
     /// withdrawal, whichever caller ends the tenure: `hosts::unscripted_exit` judges its exit. A host crash, an
     /// injected volume loss, a kill of the owner process ([`Fleet::kill`]), a load that did not open under a
@@ -5953,7 +5921,7 @@ impl<'c> Fleet<'c> {
     /// over an ended tenure whose host is paused end a tenure with the cell's close alone; a bring-up that ends
     /// short of `Live` ends with the cell's close and its release in [`settle_short`].
     fn tear_down(&mut self, at: usize, serving: Serving<'_>) -> bool {
-        let uncovered = self.cells[at].close_ahead_of_drain(&serving, false);
+        self.cells[at].close(&serving, false);
         let tenure = serving.tenure;
         if at == hosts::DUTY_CELL && self.faulted.is_some_and(|(of, ..)| of == tenure) {
             self.faulted_withdrawal = withdrawn(serving.owner.authority_report());
@@ -5975,7 +5943,6 @@ impl<'c> Fleet<'c> {
         if let Some(after) = after {
             self.cells[at].world.join_durable(&fills, after);
         }
-        self.cells[at].settle_removed(tenure, uncovered);
         self.torn.push((shard, tenure, shut));
         shut
     }
