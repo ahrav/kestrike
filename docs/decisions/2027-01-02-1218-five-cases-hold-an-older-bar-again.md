@@ -27,8 +27,10 @@ no class for a bar that a fault of the product keeps red, so the row takes the
 class of a bound that does not hold in the lane that ignores it, and its cause
 names the fault: a page job leaves the waiting pages below its predecessor's
 last page to the next job. The fault is the product's and not the case's. An
-issue of the tracker holds it and its cure, which is a change of its own; that
-change takes the attribute and the row out.
+issue of the tracker holds it and its cure, under the title "An owner of 64
+coverage pages acknowledges fewer than a thousand INVALIDATEs a second of
+sixteen in flight where the arrivals' keys spread over the pages". The cure
+is a change of its own; that change takes the attribute and the row out.
 
 **The ring replay of the counted keys holds two bars.** The case of 1,024
 keys replays the older span over the sixteen keys of `object_key`, with no
