@@ -2776,7 +2776,8 @@ What the read does not see:
   start whose write of it fails starts no case. The entry records the episode, the profile, the role and the
   case and names no process group, so the end of the case's processes removes nothing of it, a clean exit
   inside the grace included. Behind a started case the lane takes it away in one place, at the end of the
-  case's ending step, for four reasons, each of which the lane takes for a shown stop: the controller it asked
+  case's ending step, for four reasons, none of which proves that a device stopped and each of which the lane
+  takes for a shown stop: the controller it asked
   acknowledged the case's containment; the close read the ready case's exit 0 inside its grace behind its
   SIGTERM and no other member of its group, behind no withheld kill and with no custody notice in the case's
   output; the lane sent the case's kill at its kill point and read

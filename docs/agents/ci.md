@@ -4020,7 +4020,11 @@ owner-side case, which drives a lab build of the owner program by its words and
 binds and releases its volume itself, and the second sends its kill inside the
 case, outside the lane's kill custody. The lane credits neither until the
 platform owner has ruled the rows and, with them, the custody of a device
-holder outside the case's process group. A profile credits only on a row where
+holder outside the case's process group. A case that kills the holder of a
+device itself, as the process-kill case and the case of
+`owner-supervised-sigkill` do, runs on no host before its exit 0 stops
+counting as the leader's own exit 0, by which the lane lifts a case's fence:
+that exit shows nothing of the holder that the case killed. A profile credits only on a row where
 it `runs`, and `judge` credits it only when every role's receipt names that
 one row: the receipt's `platform.row` selects the row, and the current
 manifest supplies its support, machine, envelope and disposition. `judge`
@@ -4068,7 +4072,8 @@ The lane's fence holds the host from ahead of a case's start: the entry
 `starting-<pid>.json`, which the lane writes under the process ID of the role
 that supervises the case and which names no process group. Behind a started
 case the end of the case's ending step alone takes it away, for four reasons,
-each of which the lane takes for a shown stop: the controller
+none of which proves that a device stopped and each of which the lane takes
+for a shown stop: the controller
 acknowledged the case's containment; a close read the ready case's exit 0
 inside its grace behind its SIGTERM and no other member of its group, behind no
 withheld kill and with no custody notice in the case's output; the

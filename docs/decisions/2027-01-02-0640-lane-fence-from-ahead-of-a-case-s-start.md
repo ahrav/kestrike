@@ -19,7 +19,8 @@ In the boot that the file records, the lane takes it away in the six
 ways of this list and in no other.
 Behind a started case one place does it: `settle`, the last act of the
 ending step (`Lane::end`), for the first four. They are the lane's four
-reasons to take the file away, and the lane takes each for a shown
+reasons to take the file away. None of the four proves that a device
+stopped, and the lane takes each for a shown
 stop: an acknowledgement is the controller's word, a sent kill hands
 the hold on to its marker, which is read back, a clean close is the
 case's own answer to the lane's signal, and the fourth is the leader's
@@ -284,9 +285,11 @@ What this leaves, each by its name.
   of start times, can take a living member for gone. Open.
 - A case that kills the holder of a device itself. The declaration of
   the warm cycle whose parent kills its device-owning child and then
-  exits 0 is pending and runs on no host. Before such a case is made to
-  run, its exit 0 must not count as the leader's own exit 0 of the
-  list above. Open.
+  exits 0, `pk1-process-kill`, is pending and runs on no host, and so
+  is `owner-supervised-sigkill`, whose case sends its kill itself. Such
+  a case runs on no host before its exit 0 stops counting as the
+  leader's own exit 0 of the list above. The lane's guide says so where
+  it names the two declarations. Open.
 - A member born between the listing of a group and the removal of its
   marker loses its marker, as on `main`; no second listing is made.
   Open.
