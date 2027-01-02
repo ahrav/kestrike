@@ -9,6 +9,7 @@ use super::super::super::checkpoint::{PossiblyNamed, READ_LEN, StagedCheckpoint}
 use super::super::super::device::Operation;
 use super::super::super::device::sim::{Fault, Media, SimControl, media};
 use super::super::super::ledger::EngineBudget;
+use super::super::super::lenses::Binding;
 use super::super::super::lookup::LookupError;
 use super::super::super::lookup_tests::lookup;
 use super::super::super::portable::scripted::ScriptedClock;
@@ -1173,8 +1174,8 @@ fn a_failed_slot_read_counts_as_unread_and_installs_nothing() {
 
 /// A device status fault on the read at each position of a warm attach over a three-object checkpoint and one planted
 /// suffix block leaves that unit or block unread: the attempt ends `Unloadable(Unreadable)` with no device write, no
-/// resident entry, no slot of the pool holding a row and the media unchanged, and a clean attach after it loads
-/// warm. The faulted attach retries no read,
+/// resident entry, no slot of the pool holding a row, no pair in the index and the media unchanged, and a clean
+/// attach after it loads warm. The faulted attach retries no read,
 /// issues every other read of the clean attach, and reports the one unit or block unread, a faulted block alone
 /// missed and no suffix overlong: a hold by the volume's drop rule. The attach with no fault submits the suffix
 /// block's read, then one read per slot unit, so the sweep faults each of those reads once under each of its two
@@ -1320,6 +1321,11 @@ fn a_failed_read_at_each_position_of_a_warm_attach_installs_nothing() {
                     member_rows(storage).len(),
                     0,
                     "read {n}: no slot of the refused storage holds a row"
+                );
+                assert_eq!(
+                    index_pairs(storage),
+                    [],
+                    "read {n}: the index of the refused storage holds no pair"
                 );
             });
             assert!(
@@ -9722,6 +9728,15 @@ pub(crate) fn member_rows(storage: &Storage<TestPlatform>) -> Vec<CaptureEntry> 
             .0
     });
     canonical(rows.collect())
+}
+
+/// The occupied pairs of `storage`'s index, each with its shard and the slot identity it names, every bucket of
+/// every shard in order. It panics where the storage is no longer live.
+pub(crate) fn index_pairs(storage: &Storage<TestPlatform>) -> Vec<Binding> {
+    let mut pairs = Vec::new();
+    let read = storage.bindings_into(&mut pairs);
+    read.expect("the storage is live");
+    pairs
 }
 
 /// The counter of the pass in flight and the first slot that its walk has not visited: `None` with no pass in flight
