@@ -19,8 +19,8 @@ const SHA: &str = "ababababababababababababababababababababababababababababababa
 
 /// The honest lane: a scan of four passing sites, the build identity the report embeds, and a
 /// saved receipt equal to the derived one.
-struct Lane {
-    scratch: Scratch,
+pub(crate) struct Lane {
+    pub(crate) scratch: Scratch,
     report: Object,
     extents: Object,
     identity: Object,
@@ -38,7 +38,7 @@ fn no_gap(_: &[Text]) -> Result<Vec<Text>, Crash> {
 }
 
 impl Lane {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let scratch = Scratch::new("barrier");
         let declaration = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
@@ -86,7 +86,7 @@ impl Lane {
         lane
     }
 
-    fn evidence(&self) -> PathBuf {
+    pub(crate) fn evidence(&self) -> PathBuf {
         self.scratch.0.join("evidence")
     }
 

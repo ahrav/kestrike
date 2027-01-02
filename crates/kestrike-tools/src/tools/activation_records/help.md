@@ -1,4 +1,6 @@
-Check a step record of RB-activation against the runbook at a commit.
+`check` checks a step record of RB-activation against the runbook at a commit. `revisions` holds
+the row `Revision` of each failover runbook that a commit changed above the row at a base commit.
+The text up to the paragraphs on `revisions` is of `check`.
 
 The marked step is the one step of `docs/runbooks/failover/RB-activation.md` whose Effect item
 holds `TWO-PERSON-REQUIRED`: the runbook's two-person decision, which no agent runs and no agent
@@ -155,6 +157,39 @@ no reading:
   visible ASCII characters alone, with no role slot at all, or with two role slots that are one
   handle, case set aside.
 
+`revisions` judges the result of a join against the commit it lands on. It compares two trees, that
+of the head, which `--commit` names, and that of `--base`: each `docs/runbooks/failover/RB-*.md`
+that both hold with different bytes reads a header row `Revision` at the head above the one at the
+base. Name as the base the commit that the join lands on, such as its first parent, and no fork
+point: two branches that each raise a runbook from one number to the next join with no conflict,
+and that join stands above the fork point and not above the branch it lands on. The row is read
+from the header table as a page shows it, so a runbook outside the strict form is compared as well:
+the table opens with the cells `Row` and `Content` behind a first line that opens with `# ` and one
+or more blank lines, and it ends at a blank line, where another block starts, such as a heading or a
+fence, or at the count of cells where a page ends a table. A row behind that end is no row of it. A
+mark of a figure that stands directly above the table, as `<!-- figures: bound -->`, is no line of
+the text, as for `readiness check`. A runbook that one of the two commits lacks, as behind a rename,
+is not compared. Where the row at the base gives no number, every number at the head stands above
+it. Both commits are read from Git's object store as `check` reads one.
+
+The word has four limits: it reserves no number among open branches, so two of them can hold one
+number until the second is joined; it recovers no undercount that the base holds; it judges
+nothing of a runbook beyond that row of its header table; and it compares the head with the one
+base it is given, so a join that stands above the commit it lands on passes whatever number the
+branch that came in holds.
+
+Its exit 0 prints one line on standard output: the count of the runbooks it compared, 0 among them,
+and the base's commit. Its exit 1 prints one line on standard error for each runbook whose row at
+the head is equal, lower or no number: the file's path and what the row reads at both commits. Its
+exit 2 prints one line on standard error where the two commits give no comparison: a REV that holds
+a colon or names no single commit, a head that does not reach the base and so is no result of a
+join onto it, a changed runbook whose entry at one of the two commits is no blob, such as a
+directory of its name, is absent from the store or holds more than 4194304 bytes, Git that fails,
+and a start with SIGCHLD or SIGXFSZ as above. A name of the directory is its bytes, whatever they
+are: one that is no UTF-8, or that holds a line feed, is compared as any other. A line writes each
+quote, each backslash and each byte outside printable ASCII of a path as an escape, such as `\xff`
+or `\n`, so the lines of two runbooks never read alike.
+
 A refused command line prints the usage and the refusal with the same status. A line of standard
 error holds at most 1024 characters of its sentence and the count of those left out, so a long
 value of the record fills no stream. A write to either stream that returns an error ends with
@@ -163,7 +198,13 @@ pipe that no one reads is such an error.
 
 optional arguments:
   -h, --help     show this help message and exit
+
+optional arguments of `check`:
   --record FILE  the step record
   --commit REV   the commit whose runbook the record is held to; HEAD where none is given
   --operator FILE  the operator file that lists the persons of each role slot
   --partial      check the steps the record holds so far, and print `partial` for a pass
+
+optional arguments of `revisions`:
+  --base REV     the commit that the head was joined onto
+  --commit REV   the head; HEAD where none is given

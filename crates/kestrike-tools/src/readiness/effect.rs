@@ -7,10 +7,10 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::citations::BLOCK;
+use super::citations::{BLOCK, COLUMNS, PADDING, cells};
 use super::{
-    CLOSED, DESTINATION, RUNBOOKS, UNSHOWN, bare, blocked, decoded, inset, is_slug, lines,
-    unescape, unled, unlinked, unspanned, visible,
+    Block, CLOSED, DESTINATION, RUNBOOKS, UNSHOWN, bare, decoded, inset, is_slug, lines, unescape,
+    unled, unlinked, unspanned, visible, walk,
 };
 use crate::classes;
 use crate::hit_gate::Refusal;
@@ -68,10 +68,11 @@ static UNCLOSED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(TAGGED));
 /// `HTML_OPENS` matches, behind at most three spaces, a line that opens an HTML block: `<!--`,
 /// `<![CDATA[`, `<!` ahead of an ASCII letter, `<?`, a listed tag name behind `<` or `</` and ahead
 /// of a space, a tab, `>`, `/>` or the line's end, and a tag of any name with no attribute that
-/// stands alone on its line.
+/// stands alone on its line. A name is read in either case of its ASCII letters alone: U+017F is no
+/// `s` of one and U+212A no `k`.
 static HTML_OPENS: LazyLock<Regex> = LazyLock::new(|| {
     classes::compiled(concat!(
-        r"(?i)\A {0,3}<(?:!(?:--|\[CDATA\[|[a-z])|\?",
+        r"(?i-u)\A {0,3}<(?:!(?:--|\[CDATA\[|[a-z])|\?",
         r"|/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup",
         r"|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset",
         r"|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol",
@@ -150,7 +151,7 @@ fn settled(content: &str) -> String {
 /// figure below it came about, and a page shows nothing of it. Where `numbered` is true a blank line stands in
 /// its place, so every line keeps its number. Where it is false the line goes, so a header below a mark stands
 /// on the third line, where its readers look for it. Every other comment stays.
-pub(super) fn judged(content: &str, numbered: bool) -> Cow<'_, str> {
+pub fn judged(content: &str, numbered: bool) -> Cow<'_, str> {
     let taken = marks(content);
     if taken.is_empty() {
         return content.into();
@@ -244,14 +245,38 @@ fn row_cells(line: &str) -> Vec<&str> {
     cells
 }
 
-/// `stated_status` returns the second cell of each header-table row whose first cell is `Status`, in
-/// row order. Blank lines contain only spaces or tabs. The table opens when the input has at least
-/// five lines, the first line starts with `# `, the second line is blank, the third line's cells are
-/// `Row` and `Content`, and the fourth line holds two delimiter cells: hyphens with an optional colon
-/// on either side. The table body ends before the first line that has an assigned block or matches
-/// `BLOCK`.
+/// `is_blank` holds for a line of spaces and tabs alone.
+pub fn is_blank(line: &str) -> bool {
+    line.trim_matches([' ', '\t']).is_empty()
+}
+
+/// `stated_status` returns the cells of the row `Status` of the header table of `content`, as
+/// [`header_cells`] reads them. The table opens at the third line, where the first line starts with
+/// `# ` and the second is blank.
 pub fn stated_status(content: &str) -> Vec<&str> {
-    let empty = |line: &str| line.trim_matches([' ', '\t']).is_empty();
+    let mut lines = walk(content);
+    let titled = lines.next().is_some_and(|line| line.1.starts_with("# "))
+        && lines.next().is_some_and(|line| is_blank(line.1));
+    if titled {
+        header_cells(lines, "Status")
+    } else {
+        Vec::new()
+    }
+}
+
+/// `header_cells` returns the second cell of each row whose first cell is `name`, in row order, of
+/// the header table that `lines`, lines as [`walk`] gives them, open with. The page fills a row of
+/// one cell with an empty second one, so such a row gives the empty text. The table opens where
+/// the first line's cells are `Row` and `Content`, and the second line holds two delimiter cells:
+/// hyphens with an optional colon on either side. Neither of the two has an assigned block or matches
+/// `BLOCK`, as a line behind four blanks does. The table body ends before the first line that has an
+/// assigned block or matches `BLOCK`, that holds more than `COLUMNS` cells, or above which the rows
+/// leave more than `PADDING` of the table's cells empty. `header_cells` takes no line of `lines`
+/// behind that one.
+pub fn header_cells<'c>(
+    lines: impl Iterator<Item = (usize, &'c str, Option<Block>)>,
+    name: &str,
+) -> Vec<&'c str> {
     let tagged = |line: &str| {
         let rest = line.trim_start_matches(' ');
         line.len() - rest.len() <= 3 && rest.starts_with('<')
@@ -262,23 +287,30 @@ pub fn stated_status(content: &str) -> Vec<&str> {
         let cell = cell.strip_suffix(':').unwrap_or(cell);
         !cell.is_empty() && cell.bytes().all(|byte| byte == b'-')
     };
-    let lines = blocked(content);
-    let opens = lines.len() > 4
-        && lines[0].1.starts_with("# ")
-        && empty(lines[1].1)
-        && row_cells(lines[2].1) == HEADER_CELLS
-        && matches!(row_cells(lines[3].1)[..], [left, right] if ruled(left) && ruled(right));
+    let mut rows = lines
+        .take_while(|(_, line, block)| block.is_none() && !ends(line))
+        .map(|(_, line, _)| line);
+    let opens = rows
+        .next()
+        .is_some_and(|line| row_cells(line) == HEADER_CELLS)
+        && rows.next().is_some_and(
+            |line| matches!(row_cells(line)[..], [left, right] if ruled(left) && ruled(right)),
+        );
     if !opens {
         return Vec::new();
     }
-    lines[4..]
-        .iter()
-        .take_while(|(_, line, block)| block.is_none() && !ends(line))
-        .filter_map(|(_, line, _)| match row_cells(line)[..] {
-            ["Status", cell, ..] => Some(cell),
-            _ => None,
-        })
-        .collect()
+    let mut padding = 0;
+    rows.take_while(|line| {
+        let width = cells(line);
+        let held = width <= COLUMNS && padding <= PADDING;
+        padding += HEADER_CELLS.len().saturating_sub(width);
+        held
+    })
+    .filter_map(|line| match row_cells(line)[..] {
+        [first, ref rest @ ..] if first == name => Some(rest.first().copied().unwrap_or_default()),
+        _ => None,
+    })
+    .collect()
 }
 
 /// `lines` holds the lines of `content` in order. `plainly` returns false when `content` holds a

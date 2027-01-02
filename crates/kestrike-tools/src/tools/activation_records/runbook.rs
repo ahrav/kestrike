@@ -18,12 +18,15 @@
 //! line that opens with `#`, or to the text's end, and an item of a step from behind
 //! `- **Name:** ` at a line's start to the next line that opens with `- **`, or to the step's
 //! end. [`read`] calls neither.
+//!
+//! [`header_revision`] reads the row [`REVISION`] of a runbook in no strict form, for the word
+//! `revisions`. It shares with [`read`] the one judgment of the row's content, [`numbered`].
 
 use std::fmt;
 use std::ops::Range;
 
 use super::form::{EFFECT_ITEM, Form, Line, REVISION};
-use crate::readiness::EFFECT;
+use crate::readiness::{EFFECT, header_cells, is_blank, judged, walk};
 
 /// The word an Effect item holds for the step that two persons decide.
 pub const MARK: &str = "TWO-PERSON-REQUIRED";
@@ -167,6 +170,45 @@ fn number(digits: &str) -> Option<u64> {
     plain.then(|| digits.parse().ok()).flatten()
 }
 
+/// `numbered` is the revision that `content`, the content of the header row [`REVISION`], reads.
+fn numbered(content: &str) -> Result<u64, String> {
+    number(content)
+        .ok_or_else(|| format!("the header row `{REVISION}` reads `{content}`, no number"))
+}
+
+fn absent(row: &str) -> String {
+    format!("the header table holds no row `{row}`")
+}
+
+/// `header_revision` reads the row [`REVISION`] of the runbook `text` from its header table and
+/// holds no other line to a form. It reads the [`judged`] form of `text`, in which a mark of a
+/// figure is no line, as `readiness check` reads a page; a text that holds such a mark is read
+/// whole for its marks. The table stands under a first line that opens with `# ` and one or more
+/// blank lines, and it is read as the page shows it, by [`header_cells`]: it ends where another
+/// block starts, a heading or a fence among them, and not at an empty line alone. No line behind
+/// that end is walked for the row.
+///
+/// # Errors
+///
+/// `header_revision` returns one sentence for a text with no such table, for a table with no row
+/// `Revision` or with two, and for a content that is no number.
+pub(super) fn header_revision(text: &str) -> Result<u64, String> {
+    let text = judged(text, false);
+    let mut lines = walk(&text);
+    let titled = lines.next().is_some_and(|line| line.1.starts_with("# "))
+        && lines.next().is_some_and(|line| is_blank(line.1));
+    let cells = if titled {
+        header_cells(lines.skip_while(|line| is_blank(line.1)), REVISION)
+    } else {
+        Vec::new()
+    };
+    match cells[..] {
+        [content] => numbered(content),
+        [] => Err(absent(REVISION)),
+        _ => Err(format!("the header table holds two rows `{REVISION}`")),
+    }
+}
+
 /// `slot` is the name of the role slot `name` writes: the text inside its braces.
 pub(super) fn slot(name: &str) -> Option<&str> {
     name.strip_prefix('{')?.strip_suffix('}')
@@ -303,10 +345,7 @@ pub fn read(text: &str) -> Result<Runbook<'_>, String> {
             _ => {}
         }
     }
-    let absent = |name: &str| format!("the header table holds no row `{name}`");
-    let revision = revision.ok_or_else(|| absent(REVISION))?;
-    let revision = number(revision)
-        .ok_or_else(|| format!("the header row `{REVISION}` reads `{revision}`, no number"))?;
+    let revision = numbered(revision.ok_or_else(|| absent(REVISION))?)?;
     let repeat = repeat.ok_or_else(|| absent(EFFECT))?;
     let mut marked = Vec::new();
     for (number, step) in (1_u64..).zip(&steps) {

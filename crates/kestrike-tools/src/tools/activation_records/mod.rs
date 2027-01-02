@@ -14,6 +14,8 @@ mod operator;
 #[cfg(target_os = "linux")]
 mod record;
 #[cfg(target_os = "linux")]
+mod revisions;
+#[cfg(target_os = "linux")]
 mod runbook;
 
 #[cfg(target_os = "linux")]

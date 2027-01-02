@@ -22,7 +22,9 @@ use super::shared::spelled;
 use super::source::{Source, crate_source};
 use crate::classes::{SPACE, compiled, is_word};
 use crate::control_text::{cfg_truth, name_of, word_of};
+use crate::orderings::sources::installed_paths;
 use crate::production_text::closing;
+use crate::text::text;
 
 /// The most names of a module path that [`ModuleWalk::module_walks`] follows.
 pub const WALK_NAMES: usize = 128;
@@ -66,12 +68,12 @@ static CFG_NAMED: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A\[{SP
 static CFG_WHOLE: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"(?s)\A\[{SPACE}*cfg{SPACE}*\((.*)\){SPACE}*\]\z")));
 
-static PATH_VALUE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"path{SPACE}*={SPACE}*")));
-
-static PLAIN_VALUE: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"\A#\[{SPACE}*path{SPACE}*={SPACE}*")));
-
 static TEST_LINE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^[ \t]*#\[test\][ \t]*$"));
+
+/// An attribute, in masked code, that can supply a module's file: its first word is `path`, or is
+/// `cfg_attr` with the word `path` behind it.
+static PATH_HOLDS: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"(?s)\A#\[\W*(?:r#)?(?:path\b|cfg_attr\b.*\bpath\b)"));
 
 /// One file as the walk reads it: its source and the items of its masked code.
 pub struct Read {
@@ -142,6 +144,9 @@ enum Step {
     /// A `mod` item that ends in `;`: each place rustc looks for its file, with whether the file
     /// owns its directory and whether a `path` value names the place.
     File(Vec<(PathBuf, bool, bool)>),
+    /// A `mod` item with a `path` value that this walk cannot read as the compiler does: the
+    /// fault that ends the walk at this item and not ahead of it.
+    Unread(Fault),
 }
 
 /// `ModuleWalk` caches each successful read for its lifetime and retries failed reads on later
@@ -294,14 +299,21 @@ impl ModuleWalk {
     /// directory, and inside one to the directory the blocks name. The default place of an item
     /// is `<word>.rs` or `<word>/mod.rs` in the scope's directory and of a block the directory
     /// `<word>` there, the word a raw identifier without its `r#`. An item or a block has its
-    /// default place unless one of its values is plain.
+    /// default place unless one of its values is plain. An item with a value that [`path_values`]
+    /// refuses has a step of its own, so the refusal waits for the walk to reach it.
     fn module_steps(&self, state: &State, name: &str) -> Result<Vec<(Step, Vec<String>)>, Fault> {
         let named = name_of(name);
         let word = word_of(&named);
         let mut steps = Vec::new();
         for (held, item) in self.declarations(state, name, false)? {
-            let (values, plain) = path_values(&held.read, &item);
             let conditions = item_conditions(&held.read, &item);
+            let (values, plain) = match path_values(&held.read, &item) {
+                Ok(read) => read,
+                Err(fault) => {
+                    steps.push((Step::Unread(fault), conditions));
+                    continue;
+                }
+            };
             let masked = held.read.masked();
             let step = if &masked[item.ending()] == "{" {
                 let opened = item.ending().start;
@@ -369,6 +381,7 @@ impl ModuleWalk {
         for (step, conditions) in self.module_steps(state, name)? {
             let below = || way.iter().chain(&conditions).cloned().collect::<Vec<_>>();
             match step {
+                Step::Unread(fault) => return Err(fault),
                 Step::Block(places) => {
                     let entered: Vec<String> =
                         inline.iter().cloned().chain([name.to_owned()]).collect();
@@ -421,7 +434,10 @@ impl ModuleWalk {
     ///
     /// # Errors
     ///
-    /// The `Unreadable` fault of a file on a way, and a `RecursionError` fault for a way that
+    /// The `Unreadable` fault of a file on a way and, on an item the walk reaches, of a `path`
+    /// value with an escape, of a `path` attribute whose value is no plain string literal and of
+    /// an attribute that can supply a `path` and whose text gives no tokens, and a
+    /// `RecursionError` fault for a way that
     /// descends through more than [`WALK_NAMES`] declared modules.
     pub fn module_walks(
         &self,
@@ -519,33 +535,62 @@ fn item_conditions(read: &Read, item: &Item) -> Vec<String> {
 /// `path_values` returns the `path` values above `item` and a flag indicating whether any
 /// `path` attribute is plain: `#[path = "file"]` itself, where a value inside `cfg_attr` holds
 /// only in the builds that meet its condition. A value is the text between the quotes of a
-/// string. A cooked string with an escape, which the compiler decodes and this walk does not, gives
-/// no value, and a plain one leaves its item without a place. An attribute whose `#` stands apart
+/// string. The attributes are those of [`installed_paths`], so a `path` that the predicate of a
+/// `cfg_attr` compares, or that another attribute takes as data, gives no value and no fault. An
+/// attribute that `PATH_HOLDS` does not match is not read, so it gives no fault whatever its tokens
+/// are. An attribute whose `#` stands apart
 /// from its `[` is not read: its item keeps the default place.
-fn path_values(read: &Read, item: &Item) -> (Vec<String>, bool) {
-    let masked = read.masked();
+///
+/// # Errors
+///
+/// `path_values` returns the `Unreadable` fault of the first value that is a cooked string with a
+/// backslash, inside `cfg_attr` too. The compiler decodes the escape that the backslash opens and
+/// this walk decodes none, so the value names another file than the one the compiler builds. The
+/// fault names the item's file, the item and the value as written. A `path` attribute with a value
+/// of another form, as a string literal with a suffix, is an `Unreadable` fault that names the file
+/// and the item, and so is an attribute that `PATH_HOLDS` matches and whose text gives no tokens.
+fn path_values(read: &Read, item: &Item) -> Result<(Vec<String>, bool), Fault> {
     let lines = item.attributes();
+    let named = &read.masked()[item.name()];
     let (mut values, mut plain) = (Vec::new(), false);
-    for attribute in ATTRIBUTES.find_iter(&masked[lines.clone()]) {
-        let start = lines.start + attribute.start();
-        let text = attribute.as_str();
-        for found in PATH_VALUE.find_iter(text) {
-            let edge = !text[..found.start()].ends_with(is_word);
-            let quoted = matches!(text.as_bytes().get(found.end()), Some(b'r' | b'"'));
-            let at = start + found.end();
-            let Some(value) = read.source.views.string(at).filter(|_| edge && quoted) else {
-                continue;
-            };
-            let escaped = text.as_bytes().get(found.end()) == Some(&b'"') && value.contains('\\');
-            if !escaped {
-                values.push(value.to_owned());
+    let attributes = ATTRIBUTES.find_iter(&read.masked()[lines.clone()]);
+    for attribute in attributes.filter(|found| PATH_HOLDS.is_match(found.as_str())) {
+        let text = lines.start + attribute.start()..lines.start + attribute.end();
+        let installed = installed_paths(&read.code()[text]).map_err(|refusal| {
+            let reason = refusal.reason().to_string();
+            let of = ": an attribute of `mod ";
+            Fault::new(
+                "Unreadable",
+                text!(read.source.file, of, named, "`: ", reason),
+            )
+        })?;
+        let Some(installed) = installed else {
+            let of = ": a `path` of `mod ";
+            let form = "` takes no plain string literal, and the walk reads no other value";
+            return Err(Fault::new(
+                "Unreadable",
+                text!(read.source.file, of, named, form),
+            ));
+        };
+        for path in installed {
+            if path.cooked && path.target.contains('\\') {
+                return Err(Fault::new(
+                    "Unreadable",
+                    text!(
+                        read.source.file,
+                        ": the `path` value \"",
+                        path.target,
+                        "\" of `mod ",
+                        named,
+                        "` holds a backslash, and the walk decodes no escape"
+                    ),
+                ));
             }
-            plain |= PLAIN_VALUE
-                .find(text)
-                .is_some_and(|opened| start + opened.end() == at);
+            plain |= path.direct;
+            values.push(path.target);
         }
     }
-    (values, plain)
+    Ok((values, plain))
 }
 
 /// Returns whether some build that holds each option and key-value pair of `given` meets every

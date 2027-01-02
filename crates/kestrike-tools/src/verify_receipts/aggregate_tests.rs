@@ -1183,6 +1183,70 @@ fn an_unselected_barrier_artifact_left_unread_is_the_lane_barriers_in_place_of_i
     assert_eq!(pending(&verdict).len(), 3);
 }
 
+/// Under an unselected barrier lane each lane's reason names a refusal of its own. The scan reply
+/// is the barrier lane's, though its artifact's name opens with the prefix of `campaigns` and
+/// stands ahead of that lane's own refused artifact: a match on the prefix alone gives `campaigns`
+/// the scan's refusal and names it under two lanes.
+#[test]
+fn a_scan_under_an_unselected_barrier_lane_is_no_selected_lane_s_artifact_whatever_its_name() {
+    let scratch = Scratch::new("aggregate");
+    let lanes = &scratch.0;
+    plant(lanes, "evidence-campaigns-a-77-2", &[("scan", "")]);
+    let own = r#"{"refused": "the receipt names no job"}"#;
+    plant(lanes, "evidence-campaigns-b-77-2", &[("document", own)]);
+    let unselected = domains(&[("campaigns", None, None, None)]);
+    let verdict = judged(lanes, &unselected, &mut Planted::new()).unwrap();
+    assert_eq!(
+        reason(&verdict, "barriers"),
+        "an artifact for barriers, which the schedule event does not select, is left unread: evidence-campaigns-a-77-2: reading evidence-campaigns-a-77-2 returned no artifact document"
+    );
+    assert_eq!(
+        reason(&verdict, "campaigns"),
+        "the lane's artifact evidence-campaigns-b-77-2 is left unread: the receipt names no job"
+    );
+    assert!(!verdict.complete);
+    assert_eq!(
+        pending(&verdict),
+        ["isa-aarch64", "tag-compare-x86-64", "tag-compare-aarch64"]
+    );
+}
+
+/// A selected lane whose one refused artifact by name is the barrier lane's may have run: the
+/// artifact holds a scan, or a malformed receipt that names `barriers`. Its reason says that no
+/// receipt is attributable to it, and the barrier lane's entry keeps the refusal. The lane that
+/// has no artifact at all still reads as one that did not run.
+#[test]
+fn a_lane_whose_one_artifact_is_the_barrier_lane_s_does_not_read_as_one_that_did_not_run() {
+    let malformed = r#"{"refused": "the receipt's executions is bool, not int", "barrier": true}"#;
+    let unanswered = "reading evidence-campaigns-77-2 returned no artifact document";
+    for (file, refusal) in [
+        (("scan", ""), unanswered),
+        (
+            ("document", malformed),
+            "the receipt's executions is bool, not int",
+        ),
+    ] {
+        let scratch = Scratch::new("aggregate");
+        let lanes = &scratch.0;
+        let unselected = domains(&[("campaigns", None, None, None)]);
+        fs::create_dir_all(lanes).unwrap();
+        let verdict = judged(lanes, &unselected, &mut Planted::new()).unwrap();
+        let absent = reason(&verdict, "campaigns");
+        assert!(absent.starts_with("no receipt: the lane did not run ("));
+        plant(lanes, "evidence-campaigns-77-2", &[file]);
+        let verdict = judged(lanes, &unselected, &mut Planted::new()).unwrap();
+        assert_eq!(
+            reason(&verdict, "campaigns"),
+            "no receipt attributable to this lane: a refused artifact under its name is given to barriers"
+        );
+        let barred = format!(
+            "an artifact for barriers, which the schedule event does not select, is left unread: evidence-campaigns-77-2: {refusal}"
+        );
+        assert_eq!(reason(&verdict, "barriers"), barred);
+        assert!(!verdict.complete, "{refusal}");
+    }
+}
+
 #[test]
 fn an_unselected_barrier_artifact_reached_with_no_time_left_is_the_lane_barriers() {
     let scratch = Scratch::new("aggregate");

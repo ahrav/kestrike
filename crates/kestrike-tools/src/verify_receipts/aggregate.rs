@@ -302,7 +302,10 @@ fn uncovered(receipt: &Object, domain: &Domain) -> Option<Text> {
 ///
 /// Where `domains` leaves the barrier lane out, a refused artifact is that lane's where the
 /// read marked it, where it answered a scan, or where its name opens with
-/// `evidence-barriers-`. With such an artifact and no receipt for the lane, the lane
+/// `evidence-barriers-`, and it is no other lane's, whatever lane's prefix its name opens with.
+/// A selected lane with no receipt and no artifact of its own, but with such an artifact by its
+/// prefix, has no receipt attributable to it: the aggregate does not know whether that lane ran.
+/// With such an artifact and no receipt for the lane, the lane
 /// `barriers` is incomplete with the first such artifact and its refusal. With such an
 /// artifact the job `barriers` gets no pending entry, so an unread barrier artifact never
 /// reads as a lane that did not run.
@@ -480,7 +483,9 @@ pub fn aggregate(
             )),
             (Some(_), []) => {
                 let prefix = artifact_prefix(job, module.as_ref());
-                let unsafe_tree = refused.iter().find(|(name, _)| name.starts_with(&prefix));
+                let mut named = refused.iter().filter(|(name, _)| name.starts_with(&prefix));
+                let given = named.clone().next().is_some();
+                let unsafe_tree = named.find(|(name, _)| selected || !marked.contains(name));
                 let held = unread.iter().find(|name| name.starts_with(&prefix));
                 Some(match (unsafe_tree, held) {
                     (Some((name, reason)), _) => {
@@ -489,6 +494,10 @@ pub fn aggregate(
                     (None, Some(name)) => {
                         text!("the lane ran, and its artifact ", name, " holds no receipt")
                     }
+                    // The mark says whose the refusal is and not whether this lane ran.
+                    (None, None) if given => Text::from(
+                        "no receipt attributable to this lane: a refused artifact under its name is given to barriers",
+                    ),
                     (None, None) => Text::from(
                         "no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)",
                     ),

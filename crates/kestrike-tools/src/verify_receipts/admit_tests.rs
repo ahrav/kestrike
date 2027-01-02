@@ -19,8 +19,8 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use super::{
-    Checkout, QUINT_DECLARATION, QuintDeclaration, WORKFLOW, admitted, bounded, limited,
-    quint_blocks, quint_shards_uploaded, quint_withheld, read_strict, saved_join_only,
+    Checkout, QUINT_DECLARATION, QuintDeclaration, WORKFLOW, admitted, bounded, limited, path,
+    quint_blocks, quint_shards_uploaded, quint_withheld, read_strict, read_text, saved_join_only,
 };
 use crate::heap::{self, refusals};
 use crate::json::{self, Text, Value};
@@ -141,25 +141,34 @@ fn a_record_of_the_wrong_shape_gives_the_declaration_no_test_and_stays_for_the_a
     assert_eq!(refused(&read), [format!(r#""lacking": {NEEDS_FIELDS}"#)]);
 }
 
-/// The inventory the selector checked names the lanes of the filter, of the declaration and of
-/// the judgments. The first read of the inventory lends them no lane: where it holds another
-/// lane as a fuzz lane, or a fuzz lane as a test lane, the checkout reads as under the selector's
-/// read alone. Each bare record of a fuzz lane stays admitted, and a bare record of a test lane
-/// gives the declaration no refusal and stays for the admission.
+/// The inventory that the strict read admitted names the lanes of the filter, of the declaration
+/// and of the judgments. Another inventory stands at the path for the preliminary read ahead of
+/// that read, and again behind it, ahead of the selector's check. It
+/// lends the checkout no lane: where it holds another lane as a fuzz lane, or a fuzz lane as a test
+/// lane, the checkout reads as under the strict read's file alone, so the value of either other
+/// read in the place of the strict one fails here. Each bare record of a fuzz lane stays
+/// admitted, and a bare record of a test lane gives the declaration no refusal and stays for the
+/// admission.
 #[test]
-fn the_inventory_the_selector_checked_alone_names_the_lanes() {
+fn the_inventory_the_strict_read_admitted_alone_names_the_lanes() {
     let top = checkout();
     let committed = Checkout::read(&top).expect("the checkout reads");
     assert!(committed.fuzz.contains(&"fuzz-smoke".into()));
     assert!(committed.qualified.contains(&"campaigns".into()));
     let bare = r#"{"id": "bare", "property": "p", "transition": "t", "invariant": "i", "job": "campaigns", "tests": [], "controls": [], "reference": "r"}"#;
     let catalog = catalog_with(&[bare]);
-    let checked = top.join(INVENTORY);
     for (lane, target) in [("campaigns", None), ("fuzz-smoke", Some("kestrike"))] {
-        let scratch = planted(&inventory_with(lane, target), &catalog);
-        let read = Checkout::read_through(&scratch.0, READ_BYTES, |_, registry, catalog| {
-            read_committed(&checked, registry, catalog)
-        });
+        let other = inventory_with(lane, target);
+        let scratch = planted(&other, &catalog);
+        let admitted = |file: &Path| {
+            fs::write(file, text(INVENTORY)).expect("the inventory is written ahead of the read");
+            bounded(file, READ_BYTES)
+        };
+        let swapped = |document, inventory: &Path, registry: &Path, catalog: &Path| {
+            fs::write(inventory, &other).expect("the inventory is written again");
+            read_committed(document, inventory, registry, catalog)
+        };
+        let read = Checkout::read_through(&scratch.0, admitted, swapped);
         let read = read.unwrap_or_else(|fault| panic!("{lane}: {fault}"));
         assert_eq!(read.fuzz, committed.fuzz, "{lane}");
         assert_eq!(read.qualified, committed.qualified, "{lane}");
@@ -176,9 +185,11 @@ fn the_inventory_the_selector_checked_alone_names_the_lanes() {
 /// reading the catalog of `other`.
 fn apart<'a>(strict: &'a Scratch, other: &Scratch) -> Checkout<'a> {
     let other = other.0.join(CATALOG);
-    let read = Checkout::read_through(&strict.0, READ_BYTES, |inventory, registry, _| {
-        read_committed(inventory, registry, &other)
-    });
+    let read = Checkout::read_through(
+        &strict.0,
+        |file| bounded(file, READ_BYTES),
+        |document, inventory, registry, _| read_committed(document, inventory, registry, &other),
+    );
     read.expect("the scratch top reads")
 }
 
@@ -247,10 +258,14 @@ fn an_inventory_the_selector_s_reader_refuses_ends_the_strict_read_with_the_read
     );
     let length = u64::try_from(twice.len()).expect("the text's length is a bound");
     let under = length - 1;
+    let within = |bound| {
+        let reader = |file: &Path| bounded(file, bound);
+        crash_of(Checkout::read_through(&regular.0, reader, read_committed))
+    };
     let crashes = [
         crash_of(Checkout::read(&regular.0)),
-        crash_of(Checkout::read_through(&regular.0, length, read_committed)),
-        crash_of(Checkout::read_through(&regular.0, under, read_committed)),
+        within(length),
+        within(under),
     ];
     let refused = format!(
         "Crash: unreadable {0}: unreadable input {0}: over {under} bytes",
@@ -627,10 +642,28 @@ fn listed_workflow(list: &str) -> String {
     workflow
 }
 
-/// `joined` is [`saved_join_only`] over `catalog` with a parse of the Quint declaration of its
+/// `workflow_of` is the workflow's text of the checkout at `top`, by the read that
+/// [`Checkout::workflow`] makes.
+fn workflow_of(top: &Path) -> Result<String, Fault> {
+    read_text(&path(top, WORKFLOW))
+}
+
+/// `uploaded` is [`quint_shards_uploaded`] over the workflow of the checkout at `top`.
+fn uploaded(top: &Path) -> Result<bool, String> {
+    let answer = workflow_of(top).and_then(|workflow| quint_shards_uploaded(&workflow));
+    answer.map_err(|fault| fault.to_string())
+}
+
+/// `joined` is [`saved_join_only`] over `catalog` with a read of the workflow and a parse of the
+/// Quint declaration of its
 /// own, as one admission of the checkout at `top` makes it.
 fn joined(top: &Path, catalog: &Value) -> Result<Vec<Text>, Fault> {
-    saved_join_only(top, &QuintDeclaration::new(top), catalog, &[])
+    saved_join_only(
+        &workflow_of(top)?,
+        &QuintDeclaration::new(top),
+        catalog,
+        &[],
+    )
 }
 
 /// The admission reads the upload of the Quint join's evidence by the text of its path list
@@ -649,7 +682,6 @@ fn joined(top: &Path, catalog: &Value) -> Result<Vec<Text>, Fault> {
 #[test]
 fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lists_the_shards_directory()
  {
-    let uploaded = |top: &Path| quint_shards_uploaded(top).map_err(|fault| fault.to_string());
     assert_eq!(uploaded(&checkout()), Ok(true));
     let scratch = Scratch::new("verify-receipts-admit");
     let [workflow, declaration] = [WORKFLOW, QUINT_DECLARATION].map(|name| scratch.0.join(name));
@@ -900,7 +932,7 @@ fn the_admission_reads_a_path_list_as_the_runner_and_the_upload_action_read_it()
     let mut differing = Vec::new();
     let mut held = |written: String, list: &str, wanted: Result<bool, &str>| {
         fs::write(&workflow, written).expect("the workflow is written");
-        let said = quint_shards_uploaded(&scratch.0).map_err(|fault| fault.to_string());
+        let said = uploaded(&scratch.0);
         if said != wanted.map_err(str::to_owned) {
             differing.push(format!("{list:?} answers {said:?}, not {wanted:?}"));
         }
@@ -993,7 +1025,7 @@ fn the_admission_answers_from_the_upload_step_whose_name_opens_with_the_quint_up
         let planted = planted + listed;
         for (behind, wanted) in [real.as_str(), BEHIND_LIST].into_iter().zip(answers) {
             fs::write(&workflow, planted.clone() + behind).expect("the workflow is written");
-            let said = quint_shards_uploaded(&scratch.0).map_err(|fault| fault.to_string());
+            let said = uploaded(&scratch.0);
             if said != wanted.map_err(str::to_owned) {
                 differing.push(format!(
                     "a step with {named:?} answers {said:?}, not {wanted:?}"
@@ -1188,15 +1220,16 @@ fn the_saved_join_check_judges_the_lent_parse_whatever_stands_at_its_path_by_the
     ];
     for (paths, named) in uploads {
         fs::write(&workflow, quint_workflow(paths)).expect("the workflow is written");
+        let written = workflow_of(&scratch.0).expect("the workflow is read");
         let read = lent(passed);
         for second in [withheld, refused] {
             fs::write(&declaration, second).expect("the declaration is replaced");
-            let ids = saved_join_only(&scratch.0, &read, &catalog, &[]);
+            let ids = saved_join_only(&written, &read, &catalog, &[]);
             assert_eq!(ids.expect("the lent parse passes"), named, "{paths:?}");
         }
         let read = lent(refused);
         fs::remove_file(&declaration).expect("the declaration is removed");
-        let fault = saved_join_only(&scratch.0, &read, &catalog, &[]);
+        let fault = saved_join_only(&written, &read, &catalog, &[]);
         assert_eq!(
             fault.map_err(|fault| fault.to_string()),
             Err("Crash: the blocked mapping names an undeclared case or empty gate".to_owned()),

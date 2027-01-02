@@ -271,6 +271,61 @@ fn a_file_over_the_read_limit_is_a_crash_and_one_at_the_limit_is_decoded() {
     assert_eq!(over, format!("{prefix}it holds more than 1073741824 bytes"));
 }
 
+/// Both readers refuse a file over their limit by its size, and neither moves the position of the
+/// open file. The file is one byte over a limit of 1 MiB and is read under a thread limit of 256 KiB
+/// on the heap, so a reader that filled its buffer up to its own limit would end at the buffer's
+/// refusal. A second descriptor of each open file shares its position, which an ordinary read ahead
+/// of the judgment would have moved, even one of a single byte. A read at an offset, or one that seeks
+/// back, would leave it, so the case does not hold that no byte is read.
+#[test]
+fn a_file_over_the_limit_is_refused_by_its_size_with_no_buffer() {
+    use super::shared::{NUMBER_BYTES, read_opened};
+    use std::io::Seek;
+    const LIMIT: u64 = 1 << 20;
+    let scratch = Scratch::new("read-size");
+    let path = scratch.0.join("sparse.json");
+    File::create(&path).unwrap().set_len(LIMIT + 1).unwrap();
+    let files = [(); 2].map(|()| File::open(&path).unwrap());
+    let held = files.each_ref().map(|file| file.try_clone().unwrap());
+    let [document, bytes] = files;
+    let read = crate::heap::limited(1 << 18, || {
+        read_opened(document, &path, LIMIT, NUMBER_BYTES, json::try_parse)
+    });
+    let bounded = crate::heap::limited(1 << 18, || bounded_read(bytes, LIMIT));
+    let refused = "it holds more than 1048576 bytes";
+    let sentences = format!("unreadable {}: {refused}", path.display());
+    let refusal = Err(Unread::Refused(refused.into()));
+    assert_eq!((sentence(read), bounded), (sentences, refusal));
+    let read = held.map(|mut file| file.stream_position().unwrap());
+    assert_eq!(read, [0, 0], "the position stands");
+}
+
+/// A regular file that tells no position is judged by the bound of its read, whatever its status
+/// says. A pipe stands for the descriptor of one: it does not seek, and it is lent with the status
+/// of a regular file of the row's size.
+#[test]
+fn a_file_that_tells_no_position_is_judged_by_its_read() {
+    use super::shared::sized_read;
+    use std::io::Write;
+    use std::os::fd::OwnedFd;
+    let scratch = Scratch::new("read-unseekable");
+    let regular = File::create(scratch.0.join("file")).unwrap();
+    for (size, bytes, wanted) in [
+        (4, "abcd", Some("abcd")),
+        (5, "abcd", Some("abcd")),
+        (5, "abcde", None),
+    ] {
+        regular.set_len(size).unwrap();
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        writer.write_all(bytes.as_bytes()).unwrap();
+        drop(writer);
+        let file = File::from(OwnedFd::from(reader));
+        let read = sized_read(&file, &regular.metadata().unwrap(), 4);
+        let wanted = wanted.map(|text| text.as_bytes().to_vec());
+        assert_eq!(read.unwrap(), wanted, "{size} bytes, {bytes}");
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn the_read_limit_is_the_hit_gates() {

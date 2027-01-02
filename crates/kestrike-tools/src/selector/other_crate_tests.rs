@@ -13,9 +13,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::check::{at, entries, names, string};
+use super::inventory::parsed;
 use super::{
     CATALOG, Committed, Error, INVENTORY, INVENTORY_MISMATCH, REGISTRY, Refusal, Registry,
-    TOOL_FAILURE, WORKSPACE, check_inventory, cited_tests, declare, load_inventory, read_committed,
+    TOOL_FAILURE, WORKSPACE, check_inventory, cited_tests, declare, load_inventory, read,
+    read_committed,
 };
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
@@ -142,9 +144,14 @@ fn mismatch(reason: &str) -> Error {
 /// The checkout's inventory, registry and catalog, as the selector's loader reads and checks them.
 fn checkout() -> Committed {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let [inventory, registry, catalog]: [PathBuf; 3] =
-        [INVENTORY, REGISTRY, CATALOG].map(|file| top.join(file));
-    read_committed(&inventory, &registry, &catalog).expect("the checkout's documents load")
+    committed(&[INVENTORY, REGISTRY, CATALOG].map(|file| top.join(file)))
+}
+
+/// The documents of the inventory, the registry and the catalog at `paths`, each read as
+/// [`load_inventory`] reads it.
+fn committed(paths: &[PathBuf; 3]) -> Committed {
+    let document = parsed(&paths[0], "inventory", &read).expect("the inventory reads");
+    read_committed(document, &paths[0], &paths[1], &paths[2]).expect("the documents load")
 }
 
 /// A unit test of a tool, which the tools crate's library builds.
@@ -221,8 +228,7 @@ fn the_installed_tools_lists_keep_each_target_s_unbuilt_modules() {
     let tools = r#""kestrike-tools": {"targets": ["kestrike_tools", "tools"], "required": {
       "tools": {"modules": ["gated"], "tests": ["gated::t"], "unbuilt": {"aarch64": ["gated"]}}}}"#;
     let (_scratch, paths) = written(&inventory(KERNEL, UNIT, tools), &[], &[]);
-    let committed = read_committed(&paths[0], &paths[1], &paths[2]).expect("the documents load");
-    let (declared, _) = with_tools_lists(committed);
+    let (declared, _) = with_tools_lists(committed(&paths));
     let required = ["ordinary", "kestrike-tools", "required"];
     let unbuilt = [required.as_slice(), &["tools", "unbuilt", "aarch64"]].concat();
     assert_eq!(names(&declared, &unbuilt), ["gated"]);

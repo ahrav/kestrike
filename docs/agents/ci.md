@@ -2244,7 +2244,14 @@ lanes that have their prerequisites. They run the shallow lanes too.
 
 The native AArch64 barrier and ISA lanes are deferred until a dedicated Linux
 runner is provisioned. Their workflow jobs stay disabled and `PENDING_JOBS`
-names the missing prerequisite. Every gate summary reports them as pending with no coverage credit; passing the enabled software
+names the missing prerequisite. The gate's report lists each job of `PENDING_JOBS` under
+`pending`, whatever ran. The aggregate's summary gives such a job its line "pending, no coverage
+credit" only where it retained no receipt of the job for this attempt and, for the barrier lane, gave
+that lane no refused artifact. A receipt of another attempt is listed as one and retained for no lane.
+With a retained receipt or such an artifact the job has an ordinary entry and reads incomplete, since
+no event selects it. The workflow's barrier job is disabled and uploads no artifact, so today's runs
+read that lane pending, unless another job's receipt names that lane and is retained for this attempt,
+or another job's refused artifact is given to it. Passing the enabled software
 lanes does not establish AArch64 barrier or ISA qualification.
 Activation restores the job condition, moves `barriers` to `FAST_JOBS` and
 `isa-aarch64` to `HEAVY_JOBS`, and removes their `PENDING_JOBS` entries after
@@ -9756,6 +9763,19 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   predicate elsewhere in a file is left to the build. It
   refuses a predicate that nests deeper than 64 parentheses and a way with
   more than 16 names to choose among where no build meets another way. It
+  refuses an ID where a `mod` item that its search reaches has a cooked
+  `path` value with a backslash, inside `cfg_attr` too: the compiler decodes
+  the escape and `admit` decodes none, so the value names another file. A raw
+  value is read as written. A `path` that a `cfg_attr`'s predicate compares,
+  or that another attribute takes as data, is no `path` value. It refuses
+  the ID as well where such an item has a `path` attribute whose value is no
+  plain string literal, as one with a suffix, a macro's call or no value, and
+  where the tools' reader of Rust tokens refuses the text of an attribute
+  that can supply a `path`: one named `path`, or a `cfg_attr` that holds the
+  word outside a literal. Where the compiler builds the module all the same,
+  as it builds the default file behind a `cfg_attr` whose condition the
+  build does not meet, the refusal is `admit`'s own rule and stricter than
+  the compiler. It
   weighs no `cfg` inside a `cfg_attr`, no `cfg` other than `cfg(any())` and
   `cfg(false)` on an `include!` call, no feature against a manifest, no
   option against a target and no macro that drops a test, so review checks
@@ -10081,6 +10101,13 @@ records with `"outcome": "timeout"`, without a class:
   The launcher builds the tool and scans the checked-out tree on every run,
   including a cache hit. Closing a pull request cancels its pending or
   running scan through the same concurrency group and starts no runner.
+  No workflow and no hook holds a failover runbook's row `Revision` above the
+  branch that a change lands on. An author, a reviewer or the lander of a join
+  that changes a runbook runs
+  `bash scripts/tool.sh activation-records revisions --base REV` on the
+  join's commit, with `REV` the commit that the join lands on, as its first
+  parent. The command exits 1 with one line for each changed `RB-*.md` whose
+  row does not stand above the one at `REV`; `-h` states its limits.
 - `kestrike-vm-build`: pull-request and push preflight, workspace, campaigns,
   search, and fuzz-smoke on the two registrations of the first Linux VM. The
   legacy label `kestrike-ci-build` stays on Linux while old jobs drain; new
