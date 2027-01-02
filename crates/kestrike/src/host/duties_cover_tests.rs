@@ -2255,10 +2255,9 @@ fn one_page_write_in_a_hundred_throttled_leaves_a_thousand_acknowledged_invalida
 }
 
 /// The floor of the case above under keys that count up, which the page function scatters over the 64 pages. The
-/// owner does not meet it: a page job takes the waiting pages above the page its predecessor ended on and leaves
-/// those below to the next job, so two jobs in a row share what one carries where the pages come in turn.
+/// owner meets it because a page job takes the waiting pages on both sides of the page its predecessor ended on:
+/// sixteen scattered arrivals go out in one store call, as sixteen on pages in turn do.
 #[test]
-#[ignore = "a page job leaves the waiting pages below its predecessor's last page to the next job, so of sixteen in flight on scattered pages fewer than a thousand a second are acknowledged"]
 fn one_page_write_in_a_hundred_throttled_leaves_a_thousand_acknowledged_invalidates_a_second_of_keys_that_count_up()
  {
     a_thousand_a_second_of_sixteen_in_flight(Keys::Counted);
