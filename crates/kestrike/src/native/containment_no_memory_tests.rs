@@ -1,51 +1,56 @@
-//! A port whose stop is not shown while the process can get no memory, and its twin whose stop is shown.
+//! A port whose stop is not shown while the process can get no memory, and its twins whose stop is shown.
 //!
 //! The property: between the entry of a port's stop and the first statement of its supervisor's `contain`, the
-//! port's own steps ask the allocator for nothing, on each road whose failing step asks for nothing itself: a
-//! clear of bus mastering that fails and a driver's stop that fails. A refused allocation ends a Rust process,
-//! and there it would end one whose device is not shown stopped, ahead of its request to contain the device.
-//! The environment's record of the first lost address takes over storage that the port made ahead, and
-//! stands ahead of the request, so that a supervisor that never returns leaves it standing. A
-//! port whose stop is shown asks for no containment, with every allocation refused as well.
+//! stopping thread asks the allocator for nothing and calls nothing else of its supervisor, on each road to
+//! the port's loss: a clear of bus mastering that fails, a driver's stop that fails, and a reset that neither
+//! the device nor the kernel shows. A refused allocation ends a Rust process, and there it would end one
+//! whose device is not shown stopped, ahead of its request to contain the device. The port's environment
+//! names the lost address by then, and the port's writer was offered the line. A port whose stop is shown,
+//! by the device's own reset or by the kernel's behind it, asks for no containment, with every allocation
+//! refused as well.
 //!
-//! The cases that refuse every allocation of the process run in a child of the test executable.
+//! The cases that refuse every allocation of the process run in a child of the test executable, in a build
+//! whose allocator can refuse ([`refused`]).
 
-use std::io::{BufReader, Read, Write};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use super::burst::{Port, Unproven};
-use super::containment::ControllerSupervisor;
+use super::dma::DmaMode;
 use super::ena::EnaPort;
 use super::ena_reset::tests::Card;
 use super::env::{Environment, Registrations};
-use super::handoff::tests::{DEADLINE, Kept};
+use super::handoff::tests::{DEADLINE, Kept, tally};
 use super::handoff::{Handoff, Tally};
-use super::hosted_tests::{pipe, reaches};
 use super::pci::Function;
 use super::pci_tests::Dir;
-use super::registration::{DeviceLease, RegistrationId};
+use super::registration::{ArenaRegistration, DeviceLease, RegistrationId};
 use super::registration_tests::{new_arena, ready};
 use super::watchdog::Supervisor;
-use crate::exact_child;
-use crate::instrument::{allocations, refuse_every};
-
-const ENDPOINT: &str = "endpoint-0";
+use crate::instrument::allocations;
 
 /// What the line of a stop that is not shown asks of its reader where the port's supervisor neither leaves nor
-/// shares and no IOMMU contains the function.
-const REBOOT: &str = "this process keeps the memory that the function can write: send it no signal, and ask for a reboot of the host by a platform reset";
+/// shares and the host's IOMMU contains the function, as the registration of the cases has it.
+const ENDS: &str = "this process keeps the memory that the function can write: the host's IOMMU contains the function, so end the process";
 
-/// A supervisor that keeps, as its `contain` begins, the asking thread's count of allocation calls and the
-/// lost address its port's environment names then, and returns.
+/// The line of a stop that is not shown of the port at `address`, for `why`.
+fn line(address: &str, why: &str) -> String {
+    format!("no stop is shown of the function at {address}: {why}; {ENDS}\n")
+}
+
+/// A supervisor that keeps, as its `contain` begins, the asking thread's count of allocation calls, the lost
+/// address its port's environment names then and the lines its port's writer has counted by then, and
+/// returns. It counts each call of its two other answers.
 #[derive(Default)]
 struct Counted {
     asked: AtomicU32,
     at: AtomicUsize,
     record: Option<&'static Registrations>,
     named: Mutex<Option<&'static str>>,
+    lines: Option<Arc<Handoff>>,
+    offered: AtomicU64,
+    answers: AtomicU32,
 }
 
 impl Supervisor for Counted {
@@ -53,74 +58,127 @@ impl Supervisor for Counted {
         self.at.store(allocations(), Ordering::SeqCst);
         let named = self.record.and_then(Registrations::lost_port);
         *self.named.lock().unwrap() = named;
+        let counted = self.lines.as_ref().map(|lines| lines.tally());
+        let offered = counted.map_or(0, |tally| tally.taken + tally.refused);
+        self.offered.store(offered, Ordering::SeqCst);
         self.asked.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn leaves(&self) -> bool {
+        self.answers.fetch_add(1, Ordering::SeqCst);
+        false
+    }
+
+    fn shares(&self) -> bool {
+        self.answers.fetch_add(1, Ordering::SeqCst);
+        false
     }
 }
 
-/// How a case's port comes to a stop that is not shown.
-#[derive(Clone, Copy)]
-enum Unshown {
+/// The road a case's port takes through its stop.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Road {
+    /// Each step is shown, the device's own reset the last: the stop is proven.
+    Shown,
+    /// The device shows no reset of its own, and the kernel's reset of the function is shown: the stop is
+    /// proven by the second reset.
+    KernelReset,
     /// The command register reads all zeroes, so the clear of bus mastering fails with a kind and no code.
     ZeroCommand,
     /// The command register is open for reading alone, so the clear's write fails with the system's code.
     ReadOnly,
     /// The clear is shown and the driver's stop answers a failure.
     DriverStop,
+    /// The clear and the driver's stop are shown, the device shows no reset of its own, and the function
+    /// has no function-level reset for the kernel to make.
+    NoReset,
+    /// The clear is shown and the port's driver is the native one: its stop refuses the port's ID, which
+    /// names no port of the native layer, and the layer logs that refusal on the stopping thread.
+    NativeStop,
 }
 
 /// The command register and the capability list a case's function starts with, as [`Dir::new`] takes them:
-/// all zeroes for a clear that is to fail by its first read.
-fn command(unshown: Option<Unshown>) -> (u16, Option<bool>) {
-    match unshown {
-        Some(Unshown::ZeroCommand) => (0, None),
+/// all zeroes for a clear that is to fail by its first read, and function-level reset where the kernel is
+/// to reset the function.
+fn command(road: Road) -> (u16, Option<bool>) {
+    match road {
+        Road::ZeroCommand => (0, None),
+        Road::KernelReset => (0x0406, Some(true)),
         _ => (0x0406, Some(false)),
     }
 }
 
-/// A leased, configured port at `address` over the scripted function in `dir` that comes to its stop as
-/// `unshown` says, or to a shown stop for `None`. It records a loss with `record` where the case gives one,
-/// as a port of an environment does, and with nothing otherwise.
+/// What a case's registration gives its port: the lease, the registration's id, and whether the host's
+/// IOMMU contains the function, read from the registration as a bring-up reads it for its port.
+fn leased(registration: &mut ArenaRegistration<'_>) -> (DeviceLease, RegistrationId, bool) {
+    let contained = registration.report().mode == DmaMode::Iommu;
+    (registration.device_attached(), registration.id(), contained)
+}
+
+/// A leased, configured port at `address` over the scripted function in `dir` that takes `road` through its
+/// stop, and its scripted card. The port records a loss with `record` where the case gives one, as a port
+/// of an environment does, and with nothing otherwise.
 fn port<'e>(
     dir: &Dir,
-    (lease, registration): (DeviceLease, RegistrationId),
+    (lease, registration, contained): (DeviceLease, RegistrationId, bool),
     address: &str,
-    unshown: Option<Unshown>,
+    road: Road,
     record: Option<&'e Registrations>,
     supervisor: Arc<dyn Supervisor>,
-) -> EnaPort<'e> {
-    let function = match unshown {
-        Some(Unshown::ReadOnly) => Function::read_only(dir.path()),
+) -> (EnaPort<'e>, Rc<Card>) {
+    let function = match road {
+        Road::ReadOnly => Function::read_only(dir.path()),
         _ => Function::file_backed(dir.path()),
     };
     // The scripted card records its acts in a vector, which takes its room at its first push. The record gets
-    // that room here and is emptied again, so a stop under a case's refusal finds it: a stop's reset makes two
-    // writes of the card's control, and the room holds four acts.
+    // that room here and is emptied again, so a stop under a case's refusal finds it: a stop's two resets
+    // make three writes of the card's control at the most, and the room holds four acts.
     let card = Rc::new(Card::default());
     card.driver_stopped();
     card.probed();
+    if matches!(road, Road::KernelReset | Road::NoReset) {
+        card.resets.set(false);
+    }
+    if road == Road::KernelReset {
+        *card.kernel.borrow_mut() = Some(dir.path().join("reset"));
+    }
     let port = EnaPort::detached(function.unwrap(), None, registration, false, supervisor)
         .leased(lease)
         .claiming(address)
-        .device(card);
-    let port = match record {
+        .device(Rc::clone(&card));
+    let mut port = match record {
         Some(record) => port.sharing(record),
         None => port,
     };
-    match unshown {
-        Some(Unshown::DriverStop) => port.driver_stop(|_| -libc::EIO),
+    port.contained(contained);
+    let port = match road {
+        Road::DriverStop => port.driver_stop(|_| -libc::EIO),
+        Road::NativeStop => port.native_driver(),
         _ => port,
-    }
+    };
+    (port, card)
 }
 
 /// Where a case's port records its loss.
 #[derive(Clone, Copy)]
 enum Record {
-    /// With nothing: the port stands outside an environment's record, so only its own steps are on the road.
+    /// With nothing: the port stands outside an environment's record.
     Outside,
     /// With an environment that names no lost port: the port's loss is the environment's first.
     First,
     /// With an environment that already names the lost port at this address.
     Later(&'static str),
+}
+
+/// The writer a case lends its port.
+#[derive(Clone, Copy)]
+enum Lent {
+    /// A writer whose longest line is of this many bytes.
+    Of(usize),
+    /// A writer of lines of 4096 bytes at the most whose room for the port's line could not be had: the
+    /// room's reservation met a refusal of the allocator.
+    #[cfg(all(debug_assertions, not(loom)))]
+    NoRoom,
 }
 
 /// What one unshown stop of a port that was lent a writer left, by a supervisor that counts and returns.
@@ -134,21 +192,37 @@ struct Asked {
     ahead: usize,
     /// The lost address the port's environment named at the entry of `contain`.
     named: Option<&'static str>,
-    /// The line the port's writer wrote.
+    /// What the port's writer wrote.
     line: String,
+    /// The writer's counts at its end.
+    tally: Tally,
 }
 
-/// Stops a port at `address` whose stop is not shown as `unshown` says and which records its loss as `record`
-/// says, and reads what the stop left.
-fn asked(address: &str, unshown: Unshown, record: Record) -> Asked {
+/// What stood at the entry of `contain`, of the order the port's loss keeps.
+#[derive(Debug, PartialEq, Eq)]
+struct Order {
+    /// The lines the port's writer had counted, taken or refused.
+    offered: u64,
+    /// The calls of the supervisor's two other answers since the stop's entry.
+    answers: u32,
+}
+
+/// Stops a port at `address` that takes `road`, records its loss as `record` says and was lent the writer
+/// `lent`, under a supervisor that counts and returns, and reads what the stop left and the order it kept.
+fn stopped(address: &str, road: Road, record: Record, lent: Lent) -> (Asked, Order) {
     // The environment outlives the supervisor, which reads its record: it is leaked, and makes no native call.
     let env: &'static Environment = Box::leak(Box::new(Environment::detached()));
     let arena = new_arena();
     let mut registration = ready(env, &arena);
-    let (register, capabilities) = command(Some(unshown));
+    let (register, capabilities) = command(road);
     let dir = Dir::new(register, capabilities);
     let kept = Kept::default();
-    let lines = Handoff::over(kept.clone(), "unshown-counted", 4, 4096).unwrap();
+    let bound = match lent {
+        Lent::Of(bytes) => bytes,
+        #[cfg(all(debug_assertions, not(loom)))]
+        Lent::NoRoom => 4096,
+    };
+    let lines = Arc::new(Handoff::over(kept.clone(), "unshown-counted", 4, bound).unwrap());
     let record = match record {
         Record::Outside => None,
         Record::First => Some(env.registrations()),
@@ -159,68 +233,98 @@ fn asked(address: &str, unshown: Unshown, record: Record) -> Asked {
     };
     let supervisor = Arc::new(Counted {
         record,
+        lines: Some(Arc::clone(&lines)),
         ..Counted::default()
     });
-    let leased = (registration.device_attached(), registration.id());
+    let leased = leased(&mut registration);
     let asks: Arc<dyn Supervisor> = supervisor.clone();
-    let mut port = port(&dir, leased, address, Some(unshown), record, asks);
-    port.replay_to(&lines);
+    let (mut port, _card) = port(&dir, leased, address, road, record, asks);
+    match lent {
+        Lent::Of(_) => port.replay_to(&lines),
+        #[cfg(all(debug_assertions, not(loom)))]
+        Lent::NoRoom => {
+            let fired = crate::instrument::refusals();
+            crate::instrument::refuse_next();
+            port.replay_to(&lines);
+            let met = crate::instrument::refusals() - fired;
+            assert_eq!(
+                met, 1,
+                "the premise: the room's reservation met the refusal"
+            );
+        }
+    }
+    let answered = supervisor.answers.load(Ordering::SeqCst);
     let before = allocations();
     let stopped = Port::stop(&mut port);
     let ahead = supervisor.at.load(Ordering::SeqCst).wrapping_sub(before);
     drop(port);
-    let tally = lines.finish(DEADLINE);
-    assert!(tally.whole(), "the premise: the writer wrote what it took");
-    Asked {
+    let order = Order {
+        offered: supervisor.offered.load(Ordering::SeqCst),
+        answers: supervisor.answers.load(Ordering::SeqCst) - answered,
+    };
+    let requests = supervisor.asked.load(Ordering::SeqCst);
+    let named = *supervisor.named.lock().unwrap();
+    drop(supervisor);
+    let lines = Arc::into_inner(lines).expect("the case alone holds the writer by now");
+    let asked = Asked {
         stopped,
-        requests: supervisor.asked.load(Ordering::SeqCst),
+        requests,
         ahead,
-        named: *supervisor.named.lock().unwrap(),
+        named,
+        tally: lines.finish(DEADLINE),
         line: kept.text(),
-    }
+    };
+    (asked, order)
+}
+
+/// What [`stopped`] left for a port that was lent a writer of lines of 4096 bytes.
+fn asked(address: &str, road: Road, record: Record) -> Asked {
+    stopped(address, road, record, Lent::Of(4096)).0
 }
 
 /// What [`asked`] gives for a port at `address` whose line names `why`: the stop is unproven, the supervisor
-/// was asked once, behind `ahead` allocation calls of the stopping thread and with its environment naming
-/// `named`, and the line went to the writer whole.
-fn expected(address: &str, why: &str, ahead: usize, named: Option<&'static str>) -> Asked {
+/// was asked once, behind no allocation call of the stopping thread and with its environment naming `named`,
+/// and the line went to the writer whole.
+fn expected(address: &str, why: &str, named: Option<&'static str>) -> Asked {
     Asked {
         stopped: Err(Unproven),
         requests: 1,
-        ahead,
+        ahead: 0,
         named,
-        line: format!("no stop is shown of the function at {address}: {why}; {REBOOT}\n"),
+        line: line(address, why),
+        tally: tally(1, 0, 1, 0),
     }
 }
 
-/// A port whose driver's stop fails asks its supervisor with no allocation call of its own between the stop's
-/// entry and the entry of `contain`. Outside an environment's record the stopping thread's count of allocation
-/// calls reads at the request what it read at the stop's entry, though the port was lent a writer and its line
-/// is on the road; the line is still written, whole. A port whose loss is its environment's first is asked
-/// behind no call as well, and the environment names the address by then: a supervisor that never returns
-/// leaves the record standing. So is a port of an environment that already names a lost port.
+/// A port whose driver's stop fails asks its supervisor with no allocation call between the stop's entry and
+/// the entry of `contain`: the stopping thread's count of allocation calls reads at the request what it read
+/// at the stop's entry, though the port was lent a writer and its line is on the road; the line is still
+/// written, whole. That holds for a port outside an environment's record, for one whose loss is its
+/// environment's first, and for one of an environment that already names a lost port. The environment names
+/// the first lost address by the time the supervisor is asked: a supervisor that never returns leaves the
+/// record standing.
 ///
 /// The case rejects a port that formats its reason or its line, or copies the line for the writer's queue,
-/// through the allocator ahead of the request, an environment's record that copies the address at the loss,
-/// and a port that asks ahead of its environment's record.
+/// through the allocator ahead of the request, an environment whose record of its first lost address is a
+/// copy made at the loss, and a port that asks ahead of its environment's record.
 #[test]
-fn a_driver_s_stop_that_fails_is_followed_by_the_request_with_no_allocation_of_the_port_s_own() {
+fn a_driver_s_stop_that_fails_is_followed_by_the_request_with_no_allocation_between() {
     const WHY: &str = "the driver's stop failed";
     const OUTSIDE: &str = "0000:7e:00.1";
     assert_eq!(
-        asked(OUTSIDE, Unshown::DriverStop, Record::Outside),
-        expected(OUTSIDE, WHY, 0, None)
+        asked(OUTSIDE, Road::DriverStop, Record::Outside),
+        expected(OUTSIDE, WHY, None)
     );
     const FIRST: &str = "0000:7e:00.2";
     assert_eq!(
-        asked(FIRST, Unshown::DriverStop, Record::First),
-        expected(FIRST, WHY, 0, Some(FIRST))
+        asked(FIRST, Road::DriverStop, Record::First),
+        expected(FIRST, WHY, Some(FIRST))
     );
     const LATER: &str = "0000:7e:00.3";
     const EARLIER: &str = "0000:7e:01.0";
     assert_eq!(
-        asked(LATER, Unshown::DriverStop, Record::Later(EARLIER)),
-        expected(LATER, WHY, 0, Some(EARLIER))
+        asked(LATER, Road::DriverStop, Record::Later(EARLIER)),
+        expected(LATER, WHY, Some(EARLIER))
     );
 }
 
@@ -233,172 +337,501 @@ fn a_driver_s_stop_that_fails_is_followed_by_the_request_with_no_allocation_of_t
 #[test]
 fn a_clear_of_bus_mastering_that_fails_is_followed_by_the_request_with_no_allocation_between() {
     const ZERO: &str = "0000:7e:00.4";
+    let why = "the clear of its bus mastering: invalid data";
     assert_eq!(
-        asked(ZERO, Unshown::ZeroCommand, Record::Outside),
-        expected(
-            ZERO,
-            "the clear of its bus mastering: invalid data",
-            0,
-            None
-        )
+        asked(ZERO, Road::ZeroCommand, Record::Outside),
+        expected(ZERO, why, None)
     );
     const READ_ONLY: &str = "0000:7e:00.5";
     let why = "the clear of its bus mastering: uncategorized error (os error 9)";
     assert_eq!(
-        asked(READ_ONLY, Unshown::ReadOnly, Record::Outside),
-        expected(READ_ONLY, why, 0, None)
+        asked(READ_ONLY, Road::ReadOnly, Record::Outside),
+        expected(READ_ONLY, why, None)
     );
 }
 
-/// Whether every thread of the process but the calling one sleeps: its state in `/proc/self/task/<id>/stat`
-/// reads `S`. A thread allocates where it begins and where it first waits, on a queue or on a pipe, and not
-/// while it waits, so a case that is about to refuse every allocation of the process waits for this first. A
-/// thread that has ended counts as waiting.
-fn the_other_threads_wait() -> bool {
-    let own = std::fs::read_link("/proc/thread-self").unwrap();
-    let own = own.file_name().unwrap().to_owned();
-    let sleeps = |task: std::fs::DirEntry| {
-        let Ok(stat) = std::fs::read_to_string(task.path().join("stat")) else {
-            return true;
-        };
-        let state = stat.rsplit_once(") ").map(|(_, state)| state);
-        state.is_some_and(|state| state.starts_with('S'))
-    };
-    let mut tasks = std::fs::read_dir("/proc/self/task").unwrap();
-    tasks.all(|task| task.is_ok_and(|task| task.file_name() == own || sleeps(task)))
-}
-
-/// Waits until the other threads of the process wait, at two readings a pause apart.
-fn settled() -> bool {
-    reaches(|| {
-        the_other_threads_wait() && {
-            std::thread::sleep(Duration::from_millis(2));
-            the_other_threads_wait()
-        }
-    })
-}
-
-/// Reads `from` to its end, for a pipe whose every writer has gone.
-fn rest(mut from: impl Read) -> String {
-    let mut text = String::new();
-    from.read_to_string(&mut text).unwrap();
-    text
-}
-
-/// A port whose stop is not shown sends its request while the process can get no memory. In a child process of
-/// the case's own, the port's supervisor is the controller supervisor over two pipes, the port was lent a
-/// writer over a third, and its driver's stop fails. The test allocator refuses every allocation of every
-/// thread from just ahead of the stop until a thread that stands in the controller's place has read the
-/// request's whole frame; that thread then lifts the refusal and acknowledges. The frame is
-/// `contain endpoint-0`, the stop returns unproven behind the acknowledgement, and the line of the unshown
-/// stop reached the writer's stream. The port stands outside an environment's record.
+/// A port whose reset neither the device nor the kernel shows is followed by the request with no allocation
+/// call between: the device's own reset is written and does not begin through its wait, the kernel's is then
+/// tried and refused for a function without function-level reset, and the line names both reasons.
 ///
-/// The case rejects a port that asks the allocator for anything of its own between its stop's entry and its
-/// request, on the stopping thread or, for its line, on the writer's: each such call meets the refusal, which
-/// aborts the child ahead of the frame.
+/// The case rejects a reset whose reason is made as text, or boxed into an I/O error, ahead of the request.
+#[test]
+fn a_reset_that_is_not_shown_is_followed_by_the_request_with_no_allocation_between() {
+    const NO_RESET: &str = "0000:7e:02.0";
+    let why =
+        "reset in progress stayed clear in DEV_STS for 100ms; the kernel's reset: unsupported";
+    assert_eq!(
+        asked(NO_RESET, Road::NoReset, Record::First),
+        expected(NO_RESET, why, Some(NO_RESET))
+    );
+}
+
+/// The line of a stop that is not shown is offered to the port's writer ahead of the request: as `contain`
+/// begins, the writer has counted one line. A supervisor may hold the asking thread for good, and a line
+/// behind such a call would never be offered.
+///
+/// The case rejects a port that asks first and offers its line behind the supervisor's return.
+#[test]
+fn the_line_of_a_stop_that_is_not_shown_is_offered_ahead_of_the_request() {
+    const ADDRESS: &str = "0000:7e:02.1";
+    let (_, order) = stopped(ADDRESS, Road::DriverStop, Record::First, Lent::Of(4096));
+    assert_eq!(order.offered, 1, "the lines offered as `contain` began");
+}
+
+/// A stop that is not shown calls nothing of its supervisor ahead of `contain`: what its line states of the
+/// supervisor was asked where the port was made. The supervisor's other answers are a caller's code, which
+/// may ask the allocator or panic between the port's loss and its request.
+///
+/// The case rejects a port that asks its supervisor whether it leaves or shares while it makes the line.
+#[test]
+fn a_stop_that_is_not_shown_asks_nothing_of_its_supervisor_ahead_of_the_request() {
+    const ADDRESS: &str = "0000:7e:02.2";
+    let (asked, order) = stopped(ADDRESS, Road::DriverStop, Record::First, Lent::Of(4096));
+    assert_eq!(order.answers, 0, "the answers asked since the stop's entry");
+    assert_eq!(asked.line, line(ADDRESS, "the driver's stop failed"));
+}
+
+/// The port's line against its writer's bound, by what the writer wrote and counted. A line of exactly the
+/// bound's length is written whole. A line one byte longer fills the room the port took from the writer, a
+/// byte more than the bound, and is refused and counted, so the writer never writes a line cut short of its
+/// line feed. A line two bytes longer overruns the room and is cut there, with no growth of the storage, and
+/// is refused the same way. Each such port still asks, behind no allocation call.
+///
+/// The case rejects a room of the bound's own length, in which a line one byte too long is cut to the bound
+/// and written without its line feed, and a line that grows its storage through the allocator.
+#[test]
+fn a_line_at_its_writer_s_bound_is_written_and_a_longer_one_is_refused_and_the_port_still_asks() {
+    const ADDRESS: &str = "0000:7e:02.3";
+    const WHY: &str = "the driver's stop failed";
+    let whole = line(ADDRESS, WHY);
+    let fits = stopped(
+        ADDRESS,
+        Road::DriverStop,
+        Record::Outside,
+        Lent::Of(whole.len()),
+    )
+    .0;
+    assert_eq!(fits, expected(ADDRESS, WHY, None), "a line of the bound");
+    // A lost port keeps its address claimed, so each row's port stands at an address of its own, of one
+    // length.
+    let rows = [
+        ("0000:7e:02.7", 1, "a line that fills the room"),
+        ("0000:7e:02.8", 2, "a line past the room"),
+    ];
+    for (address, short, what) in rows {
+        let bound = Lent::Of(whole.len() - short);
+        let refused = stopped(address, Road::DriverStop, Record::Outside, bound).0;
+        let unwritten = Asked {
+            line: String::new(),
+            tally: tally(0, 1, 0, 0),
+            ..expected(address, WHY, None)
+        };
+        assert_eq!(refused, unwritten, "{what}");
+    }
+}
+
+/// A port whose room for its line could not be had, where it was lent its writer, still records its loss
+/// and asks, behind no allocation call: the line is refused as an empty line is, and counted.
+///
+/// The case rejects a port that makes its line's storage at the loss, and one that skips its request where
+/// it has no line.
 #[cfg(all(debug_assertions, not(loom)))]
 #[test]
-fn a_stop_that_is_not_shown_sends_its_request_while_every_allocation_is_refused() {
-    const ID: &str = "native::containment_no_memory_tests::a_stop_that_is_not_shown_sends_its_request_while_every_allocation_is_refused";
-    const ADDRESS: &str = "0000:7e:00.6";
-    exact_child::run(ID, DEADLINE, || {
+fn a_port_without_the_room_for_its_line_still_records_its_loss_and_asks() {
+    const ADDRESS: &str = "0000:7e:02.4";
+    let (asked, order) = stopped(ADDRESS, Road::DriverStop, Record::First, Lent::NoRoom);
+    let unwritten = Asked {
+        line: String::new(),
+        tally: tally(0, 1, 0, 0),
+        ..expected(ADDRESS, "the driver's stop failed", Some(ADDRESS))
+    };
+    assert_eq!(asked, unwritten);
+    assert_eq!(
+        order.offered, 1,
+        "the refused line was counted ahead of the request"
+    );
+}
+
+/// A supervisor that counts its requests and whose answer on leaving panics once a case arms it.
+#[derive(Default)]
+struct Armed {
+    asked: AtomicU32,
+    armed: std::sync::atomic::AtomicBool,
+}
+
+impl Supervisor for Armed {
+    fn contain(&self) {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn leaves(&self) -> bool {
+        assert!(
+            !self.armed.load(Ordering::SeqCst),
+            "the supervisor's answer panics"
+        );
+        false
+    }
+}
+
+/// An I/O error's payload whose text panics where it is written.
+#[derive(Debug)]
+struct Unwritable;
+
+impl std::fmt::Display for Unwritable {
+    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        panic!("the reason's text panics");
+    }
+}
+
+impl std::error::Error for Unwritable {}
+
+/// Drops, in a body that panics, a leased port at `address` that holds a receive pool and was lent a
+/// writer, under a supervisor that `arm` arms behind the port's making, and returns the supervisor's count
+/// of requests. The port's driver's stop fails where `card` is `None`; otherwise its stop reaches the reset
+/// of `card`.
+fn dropped_unwinding(address: &str, card: Option<Rc<Card>>, arm: bool) -> u32 {
+    let (env, arena) = (Environment::detached(), new_arena());
+    let mut registration = ready(&env, &arena);
+    let dir = Dir::new(0x0406, Some(false));
+    let lines = Handoff::over(Kept::default(), "unshown-dropped", 4, 4096).unwrap();
+    let supervisor = Arc::new(Armed::default());
+    let (lease, registration, contained) = leased(&mut registration);
+    let asks: Arc<dyn Supervisor> = supervisor.clone();
+    let function = Function::file_backed(dir.path()).unwrap();
+    let receive = Some(std::ptr::NonNull::dangling());
+    let port = EnaPort::detached(function, receive, registration, false, asks)
+        .leased(lease)
+        .claiming(address);
+    let mut port = match card {
+        Some(card) => port.device(card),
+        None => port.driver_stop(|_| -libc::EIO),
+    };
+    port.contained(contained);
+    port.replay_to(&lines);
+    supervisor.armed.store(arm, Ordering::SeqCst);
+    let body = std::panic::AssertUnwindSafe(move || {
+        let _port = port;
+        panic!("the body's check fails");
+    });
+    assert!(std::panic::catch_unwind(body).is_err(), "the body panicked");
+    supervisor.asked.load(Ordering::SeqCst)
+}
+
+/// A port that is dropped on a thread that unwinds, under a supervisor whose answer on leaving panics from
+/// behind the port's making, asks once: its stop asked that answer where the port was made and calls it no
+/// more, so the unshown stop comes to its request.
+///
+/// The case rejects a port that asks the supervisor's answer between its loss and its request: the answer's
+/// panic then leaves the port lost with nobody asked.
+#[test]
+fn a_port_under_a_supervisor_whose_answer_panics_still_asks_once() {
+    assert_eq!(dropped_unwinding("0000:7e:02.5", None, true), 1);
+}
+
+/// A port whose loss panics ahead of its request is asked for by its drop. The port's device registers fail
+/// with an error whose text panics where the loss writes it into the line: behind the mark of the loss and
+/// its record, and ahead of `contain`. The drop, on the thread that unwinds, makes the request once.
+///
+/// The case rejects a drop that takes a port which reads lost for one that has asked.
+#[test]
+fn a_port_whose_loss_panics_ahead_of_its_request_is_asked_for_by_its_drop() {
+    let card = Rc::new(Card::default());
+    card.unread.set(Some(|| std::io::Error::other(Unwritable)));
+    assert_eq!(dropped_unwinding("0000:7e:02.6", Some(card), false), 1);
+}
+
+/// The cases that stop a port while the test allocator refuses every allocation of the process, each in a
+/// child process of its own. They stand in the builds whose allocator can refuse: a test build with debug
+/// assertions on.
+#[cfg(all(debug_assertions, not(loom)))]
+mod refused {
+    use std::io::{BufReader, Read, Write};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use super::{Road, leased, line, port};
+    use crate::exact_child;
+    use crate::instrument::refuse_every;
+    use crate::native::burst::{Port, Unproven};
+    use crate::native::containment::ControllerSupervisor;
+    use crate::native::ena_reset::DEV_RESET;
+    use crate::native::ena_reset::tests::Act;
+    use crate::native::env::Environment;
+    use crate::native::handoff::tests::{DEADLINE, held, tally};
+    use crate::native::handoff::{Handoff, Tally};
+    use crate::native::hosted_tests::{pipe, reaches};
+    use crate::native::log_tests::{held_destination, the_other_threads_sleep};
+    use crate::native::pci_tests::Dir;
+    use crate::native::registration_tests::{new_arena, ready};
+    use crate::native::watchdog::Supervisor;
+
+    const ENDPOINT: &str = "endpoint-0";
+
+    /// The line a child's writer takes ahead of the refusal, which its thread then stands in the write of.
+    const FIRST: &str = "the writer's thread stands in a write\n";
+
+    /// Reads `from` to its end, for a pipe whose every writer has gone.
+    fn rest(mut from: impl Read) -> String {
+        let mut text = String::new();
+        from.read_to_string(&mut text).unwrap();
+        text
+    }
+
+    /// What one stop under the refusal left.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Left {
+        /// The stop's answer.
+        stopped: Result<(), Unproven>,
+        /// The frame the controller's side read, empty where none came.
+        frame: String,
+        /// Whether the refusal was lifted by the controller's side, behind a frame, ahead of the stop's
+        /// return.
+        lifted: bool,
+        /// The lines the port's writer had counted as the controller's side held the frame.
+        offered: u64,
+        /// The supervisor's calls, whether it wrote a request and whether it was acknowledged.
+        asked: (u32, bool, bool),
+        /// The lost address the port's environment names.
+        lost: Option<&'static str>,
+        /// The function's command register.
+        command: u16,
+        /// The writes of the card's control, and whether the card can still write.
+        card: (Vec<Act>, bool),
+        /// The writer's counts at its end, and what it wrote.
+        written: (Tally, String),
+        /// What the native log's destination wrote, where the case set one up.
+        native: Option<String>,
+    }
+
+    /// Stops a port at `address` that takes `road`, of an environment's record, under the controller
+    /// supervisor over two pipes and with a writer lent to it, while the test allocator refuses every
+    /// allocation of every thread: from just ahead of the stop until a thread that stands in the
+    /// controller's place has read a request's whole frame, or, where no request comes, until the stop has
+    /// returned. That thread lifts the refusal behind the frame and acknowledges.
+    ///
+    /// The case's own threads say that they are ready, each behind its last allocation: the controller's by
+    /// a flag it sets ahead of its read, and the writer's by the flag its sink sets inside the write of a
+    /// first line, where the case holds it until the stop has returned. On the native road the native log's
+    /// destination stands over an error stream that takes no byte, with its own thread inside a write.
+    fn stopped_refused(address: &'static str, road: Road) -> Left {
+        let mut destination = (road == Road::NativeStop).then(held_destination);
         let (env, arena) = (Environment::detached(), new_arena());
         let mut registration = ready(&env, &arena);
-        let dir = Dir::new(0x0406, Some(false));
+        let (register, capabilities) = super::command(road);
+        let dir = Dir::new(register, capabilities);
         let (mut requests, requested) = pipe();
         let (acknowledged, mut acknowledgements) = pipe();
-        let (written, stream) = pipe();
-        let lines = Handoff::over(stream, "unshown-refused", 4, 4096).unwrap();
+        let (sink, stands, gate, stream) = held();
+        let lines = Arc::new(Handoff::over(sink, "unshown-refused", 4, 4096).unwrap());
         let acknowledged = BufReader::new(acknowledged);
         let supervisor = ControllerSupervisor::new(ENDPOINT, requested, acknowledged);
         let supervisor = Arc::new(supervisor.unwrap());
-        let leased = (registration.device_attached(), registration.id());
         let asks: Arc<dyn Supervisor> = supervisor.clone();
-        let unshown = Some(Unshown::DriverStop);
-        let mut port = port(&dir, leased, ADDRESS, unshown, None, asks);
+        let record = Some(env.registrations());
+        let leased = leased(&mut registration);
+        let (mut port, card) = port(&dir, leased, address, road, record, asks);
         port.replay_to(&lines);
+        let mut writer = &*lines;
+        let _ = writer.write(FIRST.as_bytes());
+        let ready = Arc::new(AtomicBool::new(false));
         let lifted = Arc::new(AtomicBool::new(false));
         let controller = {
-            let lifted = Arc::clone(&lifted);
+            let (ready, lifted) = (Arc::clone(&ready), Arc::clone(&lifted));
+            let lines = Arc::clone(&lines);
             std::thread::spawn(move || {
-                // The frame is read into this array and answered from a constant, so the thread asks the allocator for nothing while the refusal stands.
+                // The frame is read into this array and answered from a constant, so the thread asks the
+                // allocator for nothing from here on.
                 let (mut frame, mut read) = ([0_u8; 64], 0);
+                ready.store(true, Ordering::SeqCst);
                 while !frame[..read].contains(&b'\n') {
                     match requests.read(&mut frame[read..]) {
                         Ok(took) if took > 0 => read += took,
                         _ => break,
                     }
                 }
-                refuse_every(false);
-                lifted.store(true, Ordering::SeqCst);
-                let _ = acknowledgements.write_all(b"contained endpoint-0\n");
-                (frame, read)
+                let counted = lines.tally();
+                if read > 0 {
+                    refuse_every(false);
+                    lifted.store(true, Ordering::SeqCst);
+                    let _ = acknowledgements.write_all(b"contained endpoint-0\n");
+                }
+                (frame, read, counted.taken + counted.refused)
             })
         };
-        assert!(settled(), "the premise: every other thread waits");
+        let said = reaches(|| ready.load(Ordering::SeqCst) && stands.load(Ordering::SeqCst));
+        let slept = reaches(|| {
+            the_other_threads_sleep() && {
+                std::thread::sleep(Duration::from_millis(2));
+                the_other_threads_sleep()
+            }
+        });
+        if let (Some((error, _)), false) = (&destination, said && slept) {
+            error.restored();
+        }
+        assert!(said, "the premise: the case's threads say where they stand");
+        assert!(slept, "the premise: the harness's thread sleeps");
         refuse_every(true);
         let stopped = Port::stop(&mut port);
         refuse_every(false);
-        assert!(
-            lifted.load(Ordering::SeqCst),
-            "the stop returned behind the request's frame"
+        let lifted = lifted.load(Ordering::SeqCst);
+        if let Some((error, _)) = &destination {
+            error.restored();
+        }
+        let asked = (
+            supervisor.calls(),
+            supervisor.requested(),
+            supervisor.acknowledged(),
         );
-        let (frame, read) = controller.join().unwrap();
-        assert_eq!(&frame[..read], b"contain endpoint-0\n", "the request");
-        assert_eq!(stopped, Err(Unproven));
-        let asked = (supervisor.calls(), supervisor.acknowledged());
-        assert_eq!(asked, (1, true), "one call, acknowledged");
+        let (lost, command) = (env.registrations().lost_port(), dir.command());
+        let card = (card.acts(), card.writes());
         drop(port);
-        assert!(lines.finish(DEADLINE).whole(), "the writer wrote the line");
-        let line = format!(
-            "no stop is shown of the function at {ADDRESS}: the driver's stop failed; {REBOOT}\n"
-        );
-        assert_eq!(rest(written), line);
-    });
-}
-
-/// A port whose stop is shown asks for no containment while the process can get no memory. In a child process
-/// of the case's own, a port of an environment, with a driver whose stop succeeds, stops while the test
-/// allocator refuses every allocation of every thread, from just ahead of the stop to its return. The stop
-/// answers `Ok` with bus mastering cleared, the supervisor counts no call and wrote no request, the writer
-/// was offered no line, and the environment names no lost address.
-///
-/// The case rejects a stop that asks its supervisor where its steps were shown, and a shown stop that asks
-/// the allocator on its way, which would end the process under the refusal.
-#[cfg(all(debug_assertions, not(loom)))]
-#[test]
-fn a_stop_that_is_shown_asks_for_no_containment_while_every_allocation_is_refused() {
-    const ID: &str = "native::containment_no_memory_tests::a_stop_that_is_shown_asks_for_no_containment_while_every_allocation_is_refused";
-    const ADDRESS: &str = "0000:7e:00.7";
-    exact_child::run(ID, DEADLINE, || {
-        let (env, arena) = (Environment::detached(), new_arena());
-        let mut registration = ready(&env, &arena);
-        let dir = Dir::new(0x0406, Some(false));
-        let (requests, requested) = pipe();
-        let (acknowledged, _acknowledgements) = pipe();
-        let (written, stream) = pipe();
-        let lines = Handoff::over(stream, "shown-refused", 4, 4096).unwrap();
-        let acknowledged = BufReader::new(acknowledged);
-        let supervisor = ControllerSupervisor::new(ENDPOINT, requested, acknowledged);
-        let supervisor = Arc::new(supervisor.unwrap());
-        let leased = (registration.device_attached(), registration.id());
-        let asks: Arc<dyn Supervisor> = supervisor.clone();
-        let record = Some(env.registrations());
-        let mut port = port(&dir, leased, ADDRESS, None, record, asks);
-        port.replay_to(&lines);
-        assert!(settled(), "the premise: every other thread waits");
-        refuse_every(true);
-        let stopped = Port::stop(&mut port);
-        refuse_every(false);
-        assert_eq!(stopped, Ok(()));
-        assert_eq!(dir.command(), 0x0402, "the stop cleared bus mastering");
-        let asked = (supervisor.calls(), supervisor.requested());
-        assert_eq!(asked, (0, false), "no call and no request");
-        assert_eq!(env.registrations().lost_port(), None);
-        drop(port);
-        assert_eq!(lines.finish(DEADLINE), Tally::default(), "no line");
+        // The request pipe's last writer: the controller's read ends where no frame came.
         drop(supervisor);
-        assert_eq!(rest(requests), "", "the request's pipe");
-        assert_eq!(rest(written), "", "the writer's stream");
-    });
+        let (frame, read, offered) = controller.join().unwrap();
+        drop(gate);
+        let lines = Arc::into_inner(lines).expect("the case alone holds the writer by now");
+        let written = (lines.finish(DEADLINE), rest(stream));
+        let native = destination.as_mut().map(|(error, full)| {
+            error.read_behind(*full, |text| text.ends_with("line 0\n"));
+            crate::native::log::written();
+            error.read_behind(*full, |text| text.ends_with(" native log lines\n"))
+        });
+        Left {
+            stopped,
+            frame: String::from_utf8_lossy(&frame[..read]).into_owned(),
+            lifted,
+            offered,
+            asked,
+            lost,
+            command,
+            card,
+            written,
+            native,
+        }
+    }
+
+    /// What a stop that is not shown leaves under the refusal, of a port at `address` whose line names
+    /// `why` and whose card shows `card`: the request's frame went out and was acknowledged behind one
+    /// call, the writer had counted the first line and the port's as the controller's side held the frame,
+    /// the environment names the address, and both lines were written.
+    fn unshown(address: &'static str, why: &str, card: (Vec<Act>, bool)) -> Left {
+        Left {
+            stopped: Err(Unproven),
+            frame: "contain endpoint-0\n".to_owned(),
+            lifted: true,
+            offered: 2,
+            asked: (1, true, true),
+            lost: Some(address),
+            command: 0x0402,
+            card,
+            written: (tally(2, 0, 2, 0), format!("{FIRST}{}", line(address, why))),
+            native: None,
+        }
+    }
+
+    /// What a stop that is shown leaves under the refusal: no call and no request, no lost address, the
+    /// card reset by its two writes and quiet, and the writer offered no line but the first.
+    fn shown() -> Left {
+        Left {
+            stopped: Ok(()),
+            frame: String::new(),
+            lifted: false,
+            offered: 1,
+            asked: (0, false, false),
+            lost: None,
+            command: 0x0402,
+            card: (vec![Act::Control(DEV_RESET), Act::Control(0)], false),
+            written: (tally(1, 0, 1, 0), FIRST.to_owned()),
+            native: None,
+        }
+    }
+
+    /// A port whose stop is not shown sends its request while the process can get no memory. The port is
+    /// one of an environment, whose record of its first lost address it fills on the way, it was lent a
+    /// writer, and its driver's stop fails. The frame is `contain endpoint-0`, the line was offered ahead of
+    /// it, the stop returns unproven behind the acknowledgement, and the line reached the writer's stream.
+    ///
+    /// The case rejects a port, and an environment's record, that ask the allocator for anything between
+    /// the stop's entry and the request: each such call meets the refusal, which ends the child ahead of
+    /// the frame. It rejects a line that is offered behind the request.
+    #[test]
+    fn a_stop_that_is_not_shown_sends_its_request_while_every_allocation_is_refused() {
+        const ID: &str = "native::containment_no_memory_tests::refused::a_stop_that_is_not_shown_sends_its_request_while_every_allocation_is_refused";
+        const ADDRESS: &str = "0000:7e:00.6";
+        exact_child::run(ID, DEADLINE, || {
+            let left = stopped_refused(ADDRESS, Road::DriverStop);
+            let why = "the driver's stop failed";
+            assert_eq!(left, unshown(ADDRESS, why, (vec![], true)));
+        });
+    }
+
+    /// A port whose stop is shown asks for no containment while the process can get no memory: the stop
+    /// answers `Ok` with bus mastering cleared and the card reset and quiet, the supervisor counts no call
+    /// and wrote no request, the writer was offered no line, and the environment names no lost address.
+    ///
+    /// The case rejects a stop that asks its supervisor where its steps were shown, a stop that is shown
+    /// with no reset of its card, and a shown stop that asks the allocator on its way.
+    #[test]
+    fn a_stop_that_is_shown_asks_for_no_containment_while_every_allocation_is_refused() {
+        const ID: &str = "native::containment_no_memory_tests::refused::a_stop_that_is_shown_asks_for_no_containment_while_every_allocation_is_refused";
+        exact_child::run(ID, DEADLINE, || {
+            assert_eq!(stopped_refused("0000:7e:00.7", Road::Shown), shown());
+        });
+    }
+
+    /// A port whose device shows no reset of its own is shown stopped by the kernel's reset of its function
+    /// while the process can get no memory, and asks for nothing: the second reset is reached.
+    ///
+    /// The case rejects a first reset whose reason is made through the allocator ahead of the second: the
+    /// refusal ends the child there, with the stop that the kernel's reset would have shown unread.
+    #[test]
+    fn a_reset_the_kernel_shows_proves_the_stop_while_every_allocation_is_refused() {
+        const ID: &str = "native::containment_no_memory_tests::refused::a_reset_the_kernel_shows_proves_the_stop_while_every_allocation_is_refused";
+        exact_child::run(ID, DEADLINE, || {
+            assert_eq!(stopped_refused("0000:7e:03.0", Road::KernelReset), shown());
+        });
+    }
+
+    /// The twin: a port whose reset neither the device nor the kernel shows sends its request while the
+    /// process can get no memory, and its line names both reasons.
+    ///
+    /// The case rejects a reason of either reset that is made through the allocator ahead of the request.
+    #[test]
+    fn a_reset_nobody_shows_sends_its_request_while_every_allocation_is_refused() {
+        const ID: &str = "native::containment_no_memory_tests::refused::a_reset_nobody_shows_sends_its_request_while_every_allocation_is_refused";
+        const ADDRESS: &str = "0000:7e:03.1";
+        exact_child::run(ID, DEADLINE, || {
+            let left = stopped_refused(ADDRESS, Road::NoReset);
+            let why = "reset in progress stayed clear in DEV_STS for 100ms; the kernel's reset: unsupported";
+            let card = (vec![Act::Control(DEV_RESET), Act::Control(0)], true);
+            assert_eq!(left, unshown(ADDRESS, why, card));
+        });
+    }
+
+    /// A line that the native layer logs on the stopping thread gets no memory, is dropped and counted, and
+    /// the request goes out. The port's driver is the native one, whose stop refuses the port's ID and logs
+    /// that refusal as an error through the process's installed destination: the stream's hook runs on the
+    /// stopping thread, under the refusal. The stop returns unproven behind the acknowledged request, and
+    /// the destination then writes the count of the dropped line in the line's place.
+    ///
+    /// The case rejects a hook that copies a line for the queue through a call that cannot fail, which ends
+    /// the child ahead of the port's loss and its request. The line is the ethdev layer's, for an ID that
+    /// names no port: the ENA driver's own logger runs over a probed card alone, and no case opens one.
+    #[test]
+    fn a_native_line_on_the_stopping_thread_is_dropped_and_the_request_goes_out() {
+        const ID: &str = "native::containment_no_memory_tests::refused::a_native_line_on_the_stopping_thread_is_dropped_and_the_request_goes_out";
+        const ADDRESS: &str = "0000:7e:03.2";
+        exact_child::run(ID, DEADLINE, || {
+            let mut left = stopped_refused(ADDRESS, Road::NativeStop);
+            let native = left.native.take().expect("the destination's text");
+            let why = "the driver's stop failed";
+            assert_eq!(left, unshown(ADDRESS, why, (vec![], true)));
+            let dropped = native
+                .strip_prefix("line 0\nkestrike: dropped ")
+                .and_then(|rest| rest.strip_suffix(" native log lines\n"))
+                .and_then(|count| count.parse::<u64>().ok());
+            assert!(dropped.is_some_and(|dropped| dropped > 0), "{native:?}");
+        });
+    }
 }

@@ -40,6 +40,8 @@ pub(crate) struct Card {
     acts: RefCell<Vec<Act>>,
     given: RefCell<Vec<ReleaseStage>>,
     pub(crate) observer: RefCell<Option<Observer>>,
+    /// What every read of a register fails with, where a case sets it.
+    pub(crate) unread: Cell<Option<fn() -> io::Error>>,
 }
 
 impl Default for Card {
@@ -57,6 +59,7 @@ impl Default for Card {
             acts: RefCell::default(),
             given: RefCell::default(),
             observer: RefCell::default(),
+            unread: Cell::new(None),
         }
     }
 }
@@ -122,6 +125,9 @@ impl Card {
 
 impl DeviceRegisters for Card {
     fn read(&self, register: Register) -> io::Result<u32> {
+        if let Some(error) = self.unread.get() {
+            return Err(error());
+        }
         let kernel = self.kernel_reset();
         if kernel && self.ones.get() > 0 {
             self.ones.set(self.ones.get() - 1);
