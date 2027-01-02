@@ -187,7 +187,7 @@
 //! Rows R5, for a gate type, and S4 are the comparisons clauses 1 and 4 make. A declaring file is one of the
 //! three that declare a subject.
 //!
-//! Row T1 gives a finding to each line outside its form, where the rows of the other kinds give one to a
+//! Row T1 gives a finding to each distinct line outside its form, where the rows of the other kinds give one to a
 //! file's first text. Its finding names, behind the row, the clause that holds the name of the line, clause 4
 //! for the cfg's and clause 6 for the marker's. A row's line that a listed test holds less often than the
 //! list has rows of it has no line of the test to name, so its finding names the row, the file, the two
@@ -196,7 +196,9 @@
 //! on the same line, which is a line with no row, so a row's line is compared whole and not as a part. A case
 //! of its own holds a row's line behind `//` in the line's own place, which draws two findings, and another a
 //! listed test outside its form beside a manifest outside its own, which draws both, and ahead of a clause's
-//! finding, which it leaves undrawn.
+//! finding, which it leaves undrawn. A third holds the count of a line's rows, over a table of its own that
+//! states one line twice: a text that holds the line twice stands inside the form, and a text that holds it 0
+//! times, once or three times stands outside it.
 //!
 //! | Row | Kind of text | Closed form |
 //! | --- | --- | --- |
@@ -2287,8 +2289,8 @@ fn form_findings(files: &Reading) -> Vec<String> {
     found.extend(refused.into_values());
     let configured = map.iter().filter(|(path, _)| path.contains(".cargo/"));
     found.extend(configured.filter_map(|(path, text)| config_form(path, text)));
-    found.extend(line_findings(map, 4, LAB));
-    found.extend(line_findings(map, 6, MARKER));
+    found.extend(line_findings(&TEXT_CASES, map, 4, LAB));
+    found.extend(line_findings(&TEXT_CASES, map, 6, MARKER));
     found
 }
 
@@ -2297,17 +2299,23 @@ fn text_case(path: &str) -> bool {
     TEXT_CASES.iter().any(|(listed, _)| *listed == path)
 }
 
-/// The findings of row T1 of the module's table over the tests [`TEXT_CASES`] lists, for the name `name`,
+/// The findings of row T1 of the module's table over the tests `cases` lists, for the name `name`,
 /// which clause `clause` holds: a line of a listed test that holds the name and has no row, and a row's line
 /// that the test holds another count of times than the list has rows of it for the name, 0 among them. Each
 /// finding opens with the row and the clause and names the file and the line's text. A line with no row is
 /// named by the number of the first line that holds that text, and a row's line that stands more often than
 /// the list has rows of it by the number of the first line beyond the rows' count; a row's line that stands
 /// less often has no line of the test to name, and its finding names the two counts. A line is compared
-/// whole, and a listed test that `files` lacks holds none.
-fn line_findings(files: &Files, clause: u8, name: &str) -> Vec<String> {
+/// whole, and a listed test that `files` lacks holds none. The rule gives [`TEXT_CASES`] as `cases`, and a
+/// finding names the list by that name.
+fn line_findings(
+    cases: &[(&str, &[(&str, &str)])],
+    files: &Files,
+    clause: u8,
+    name: &str,
+) -> Vec<String> {
     let mut found = Vec::new();
-    for (path, rows) in TEXT_CASES {
+    for &(path, rows) in cases {
         let text = files.get(path).map(String::as_str).unwrap_or_default();
         let held = text
             .lines()
@@ -3334,7 +3342,7 @@ fn each_planted_opening_fails_its_own_clause() {
         )
     );
     let twice = format!(
-        "form T1, clause 6: {LANE_CASES}:{}: holds 2 times a line TEXT_CASES lists 1 times for KESTRIKE_LAB_SETTER:     assert_eq!(script.matches(\"KESTRIKE_LAB_SETTER\").count(), 1);",
+        "form T1, clause 6: crates/kestrike-tools/tests/rust_lane_text.rs:{}: holds 2 times a line TEXT_CASES lists 1 times for KESTRIKE_LAB_SETTER:     assert_eq!(script.matches(\"KESTRIKE_LAB_SETTER\").count(), 1);",
         below(
             LANE_CASES,
             "    assert_eq!(script.matches(\"KESTRIKE_LAB_SETTER\").count(), 1);\n",
@@ -5081,6 +5089,32 @@ fn a_listed_line_behind_a_comment_s_slashes_is_a_line_with_no_row_and_a_row_s_li
             ),
         ]
     );
+}
+
+/// Row T1 holds a line to the count of its rows. The table of this case, which is none of the rule's, states
+/// one line twice for the cfg's name. A text that holds the line twice stands inside the form, and a text that
+/// holds it 0 times, once or three times draws one finding, which names that count beside the two rows, and
+/// the third of the lines where three stand. A reader that takes two equal rows for one passes the text that
+/// holds the line once and refuses the text that holds it twice.
+#[test]
+fn a_line_with_two_rows_stands_twice_and_no_other_count_of_times() {
+    const LISTED: &str = "crates/kestrike-tools/tests/counted_twice.rs";
+    const LINE: &str = "    assert_eq!(flags.matches(\"kestrike_lab\").count(), 1);";
+    const TABLE: [(&str, &[(&str, &str)]); 1] = [(LISTED, &[(LAB, LINE), (LAB, LINE)])];
+    let drawn = |times: usize| {
+        let lines = format!("{LINE}\n").repeat(times);
+        let files = Files::from([(LISTED.to_owned(), format!("fn counts() {{\n{lines}}}\n"))]);
+        line_findings(&TABLE, &files, 4, LAB)
+    };
+    let finding = |held: &str| {
+        format!(
+            "form T1, clause 4: {LISTED}{held} times a line TEXT_CASES lists 2 times for kestrike_lab: {LINE}"
+        )
+    };
+    assert_eq!(drawn(2), [""; 0]);
+    assert_eq!(drawn(0), [finding(": holds 0")]);
+    assert_eq!(drawn(1), [finding(": holds 1")]);
+    assert_eq!(drawn(3), [finding(":4: holds 3")]);
 }
 
 /// Row T1 refuses a listed test outside its form as each other row of the closed forms refuses its kind's
