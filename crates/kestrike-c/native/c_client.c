@@ -1402,8 +1402,7 @@ static size_t lined(char *pairs)
  * failure it tries to unlink the staged entry, or the record where the rename
  * went through. Where an unlink fails, that one or the one of an earlier
  * staged entry, `*left` is the name that may stand, and else NULL. It writes
- * no word of it: a word can wait for a reader, and the caller may have a
- * runtime to stop first.
+ * no word of it: the caller may have a runtime to stop first.
  */
 static int recorded(int state, const char *name, const char *pairs, const char **left)
 {
@@ -1435,10 +1434,18 @@ static int recorded(int state, const char *name, const char *pairs, const char *
 	return 0;
 }
 
-/* Says on standard error which name of a failed record may stand, where `recorded` gave one. */
+/*
+ * Says on standard error which name of a failed record may stand, where
+ * `recorded` gave one. It makes one attempt, and a stream that shows no room
+ * gets no word: the caller holds the state directory's lock, for which a
+ * `stop` beside it waits without a bound. Limit: another writer that fills
+ * the stream between the look and the write is not seen.
+ */
 static void left_standing(const char *left)
 {
-	if (left != NULL)
+	struct pollfd room = { STDERR_FILENO, POLLOUT, 0 };
+
+	if (left != NULL && poll(&room, 1, 0) > 0 && (room.revents & POLLOUT) != 0)
 		fprintf(stderr, "c_client: the write failed and `%s` may stand; do not use that name as confirmation\n",
 			left);
 }

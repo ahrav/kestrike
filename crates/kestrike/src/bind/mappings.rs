@@ -1785,8 +1785,10 @@ impl Mappings {
     ///
     /// The publication is confirmed where the directory's sync and the two calls of [`sync_named`] behind it succeed.
     /// No rename of the write is synced by itself, so a power cut ahead of that can leave any
-    /// earlier row; a write that refuses makes no directory sync, so behind its return a power cut can leave
-    /// any row that stood ahead of the refusal. Behind a crash the owner's next staging sweep removes a whole
+    /// earlier row. A refusal before the directory step makes no directory sync, so behind its return a power cut can
+    /// leave any row that stood ahead of the refusal. A confirmation that failed is another end: its directory sync
+    /// can have succeeded, and it leaves open which row stands behind a power cut. Behind a crash the owner's next
+    /// staging sweep removes a whole
     /// file at the staging name. While an entry occupies the displaced name, each conversion stops at step 2.
     /// The entry is the conversion's own file (the
     /// third and the sixth row), the file read (the fourth), or, in the fifth row alone, a file another party

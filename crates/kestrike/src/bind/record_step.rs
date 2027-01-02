@@ -273,10 +273,11 @@ pub(crate) fn sync_entries(directory: &File) -> io::Result<()> {
 /// time that was not set.
 #[inline(always)]
 pub fn sync_named(file: &File) -> io::Result<()> {
-    behind(|behind| &mut behind.time)?;
-    file.set_modified(SystemTime::now())?;
-    behind(|behind| &mut behind.sync)?;
-    file.sync_all()
+    behind(
+        |behind| &mut behind.time,
+        || file.set_modified(SystemTime::now()),
+    )?;
+    behind(|behind| &mut behind.sync, || file.sync_all())
 }
 
 /// The errno of each call of one [`sync_named`], or `None` for a call that
@@ -326,15 +327,19 @@ fn admitted(_at: RecordStep, _directory: Option<&File>) -> io::Result<()> {
     Ok(())
 }
 
-/// The errno that a test scripted for one call of [`sync_named`], taken, or
-/// `Ok`. Outside tests `behind` returns `Ok`.
+/// Makes `call`, one of the two calls of [`sync_named`], and returns its answer. Where a test scripted an errno for
+/// it, that errno is the answer, taken, and `call` is not made. So one `?` serves both answers, and a caller that
+/// passed over one would pass over the other.
 #[inline(always)]
-fn behind(_call: impl FnOnce(&mut Behind) -> &mut Option<i32>) -> io::Result<()> {
+fn behind(
+    _of: impl FnOnce(&mut Behind) -> &mut Option<i32>,
+    call: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     #[cfg(test)]
-    if let Some(errno) = BEHIND.with_borrow_mut(|behind| _call(behind).take()) {
+    if let Some(errno) = BEHIND.with_borrow_mut(|behind| _of(behind).take()) {
         return Err(io::Error::from_raw_os_error(errno));
     }
-    Ok(())
+    call()
 }
 
 /// The part of `buf` step `at` passes to its call: all of it, or the prefix

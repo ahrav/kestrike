@@ -119,7 +119,7 @@
  *   the case holds back for the bound's other half and a little more. So the
  *   wait and the write pass the bound only together, and neither alone.
  *
- * Compiled with SCRIPTED_RECORD, for the one case that asks it, the stand-in
+ * Compiled with SCRIPTED_RECORD, for the record-fault cases, the stand-in
  * also answers for four calls of a record's publication, in the C library's
  * place. They fail as the word of KESTRIKE_SCRIPT_RECORD says: a list of
  * `<call>:<name>`, a comma apart, each a call of `close`, `fsync`,

@@ -215,7 +215,9 @@ can write could hold another user's lines. A
 release whose own state directory holds no mappings file ends ahead of
 every read of an `--other-state-dir`: with neither `--volume` nor
 `--record` it prints
-`nothing to release` and exits 0.
+`nothing to release` and exits 0, at once where the directory holds no
+`bind.lock` either, and else only once it has confirmed the absence under
+that lock by the three calls. Where one of them fails it exits 1.
 The manifest names the approved write-combining kernel and VFIO modules;
 `--wc-manifest` names the manifest file itself, which the tool opens with
 `O_NOFOLLOW`. The deployment that approves the host's kernel and VFIO
@@ -1679,8 +1681,9 @@ file that is longer or that the run could not read. Behind the last rename
 the run syncs each directory, asks for its modification time to be set and
 syncs it again, also where it moved nothing. Where none of the three fails,
 a rename which an earlier run made and did not sync stands across a power
-cut, on a disk and a file system that report a lost write through these
-calls. The run ends in one of three ways:
+cut, if that rename is still reflected in the directory this run syncs, on a
+disk and a file system that report a lost write through these calls. The run
+ends in one of three ways:
 
 - Exit 0, with the last line `move-kept: <count> moved; "<dir>" synced`
   on standard output: every entry at a staging name is moved aside, a

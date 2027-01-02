@@ -10,9 +10,12 @@ itself (`sync_entries` beside it). An error of any of the three is an
 unconfirmed sync, with the meaning that a failed directory sync had at that
 place before.
 
-The invariant: a caller is told that a record stands, or that it is gone,
-only where none of the three calls failed. The documentation of `sync_named`
-states the rule for a caller, and how far it confirms what stands.
+The invariant: a caller is told that a publication or a removal succeeded
+durably only where none of the three calls failed. A report that an entry was
+observed at a name is no such confirmation: the probe of a hold takes whatever
+stands at the name for a hold, and a refused install names the copy that it
+made. The documentation of `sync_named` states the rule for a caller, and how
+far it confirms what stands.
 
 Reason: the sync of a directory can succeed over an entry that the file
 system lost. Where a write of its journal fails, XFS shuts down and ext4
@@ -38,8 +41,9 @@ success as the proof of a write:
   It does not rewrite it. That first sync can refuse the conversion, and its
   success proves nothing of the earlier write. The reload answers behind the
   new file of format 3, which its own descriptor wrote and which takes the
-  three calls. A crash ahead of that file leaves the old one with what was
-  durable in it.
+  three calls. Where both the old bytes and its name were durable, a crash ahead
+  of that file leaves the old one; otherwise the former writer's own crash
+  outcomes still apply.
 - The soak's store syncs a record's slots ahead of its read of them
   (`current` of `crates/kestrike/src/soak/store.rs`): in `load`,
   `read_settled`, the check of a record that stands in `write`, for a create
@@ -66,9 +70,10 @@ lost write keeps the name from standing. Behind the directory's sync the two
 file calls go over a duplicate of that descriptor, whose own close counts too.
 That one can fail over a name that is visible already, and the name's presence
 acknowledges nothing. A name that could not be taken away behind a failure is
-named on standard error, for the `ready` record behind the stop of its start,
-since such a word can wait for a reader. Publishing either C record needs one
-extra free descriptor. If only the stage can be opened, publication fails
+named on standard error, for the `ready` record behind the stop of its start, by
+one attempt: a stream that shows no room gets no word, since the program holds
+the lock for which a `stop` beside it waits. Publishing either C record needs
+one extra free descriptor. If only the stage can be opened, publication fails
 before rename.
 
 A key or an assignment that `init` finds and keeps asks its directory's sync
@@ -78,19 +83,21 @@ would refuse each start of a healthy host there. The run that wrote the file
 asks all three. So a second run over a file whose first write was reported
 as failed does not show that its name is kept.
 
-What it costs: each confirmed write, removal and absence makes one request
-for a change of an inode and one sync more, for each directory step of its
-command. A record's reader that compares the file's times over its two reads
-(`contents` of `crates/kestrike-tools/src/fis_controller/mappings.rs`) can
-meet the change and refuse with `EBUSY`. A raise of a mark in place has no
-directory in it and is as it was. A publish of `status.json` holds one
-descriptor more than it did, and takes each before the first change of
-`status.sealed` or `status.json`; a staging entry can already have changed. So
-a publish with a seal that has one descriptor free alone is refused with
-`EMFILE`, and both old files stand. It succeeded there before. A bind
-or a release that finds no record in the directory of another owner asks for
-that directory's time to be set. That wants a mount that can be written, and
-a caller who owns the directory or has `CAP_FOWNER`.
+What it costs: each confirmed write, removal and absence makes one request for a
+change of an inode and one sync more, for each directory step that confirms a
+publication, a removal or an absence. A record's reader that compares the file's
+times over its two reads (`contents` of
+`crates/kestrike-tools/src/fis_controller/mappings.rs`) can meet the change and
+refuse with `EBUSY`. A raise of a mark in place has no directory in it and is as
+it was. A publish of `status.json` with a seal holds one descriptor more than it
+did, and takes both before the first change of `status.sealed` or `status.json`;
+a staging entry can already have changed. So with one descriptor free alone it
+is refused with `EMFILE`, and both old files stand. It succeeded there before. A
+publish with no seal asks the directory through the descriptor that holds it,
+and one free descriptor is enough, as before. A bind or a release that finds no
+record in the directory of another owner asks for that directory's time to be
+set. That wants a mount that can be written, and a caller who owns the directory
+or has `CAP_FOWNER`.
 
 Not shown: a device that loses a block and reports no error, a real drive,
 direct writes, a file that grows by its write, x86-64, and a made directory
@@ -103,8 +110,9 @@ Left as they were:
 - The supervisor's page exchange, which takes a request as placed once it is
   visible to its peer, whatever the directory's sync says behind the rename.
   The next incarnation clears the exchange.
-- A release over a state directory with neither a lock file nor a record,
-  which finds nothing to release by its lookups and asks no sync.
+- A plain release, with no volume and no record named, over a state directory
+  with neither a lock file nor a record, which finds nothing to release by its
+  lookups and asks no sync.
 - One record's confirmed sync in the soak's store, which settles each name
   that waited for the directory's sync. The count wrote one record at a time.
 - The record files of the cell's and the gated exercises that call a sync of
@@ -124,4 +132,4 @@ Rejected:
   the directory in the place of the written file, and a writer would then
   ask the directory where it holds the file that it wrote.
 - A look at the entry behind the sync, which the boot mark makes. It reads
-  what the kernel holds in memory, and that shows the lost entry.
+  what the kernel holds in memory, and that can still show the lost entry.

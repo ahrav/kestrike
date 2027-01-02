@@ -241,6 +241,21 @@ fn ignores(id: u32) -> u64 {
     u64::from_str_radix(set.trim(), 16).expect("the set is hexadecimal")
 }
 
+/// Returns the status of `process`, or `None` where a signal ended it or where it is up at `limit`, which kills it.
+fn ended_by(process: &mut Child, limit: Instant) -> Option<i32> {
+    loop {
+        if let Some(status) = process.try_wait().expect("the process is waited for") {
+            return status.code();
+        }
+        if Instant::now() > limit {
+            let _ = process.kill();
+            let _ = process.wait();
+            return None;
+        }
+        thread::sleep(TURN);
+    }
+}
+
 /// Sends the process `id` the service manager's stop, SIGTERM, through the
 /// shell's `kill`.
 fn stopped(id: u32) {
@@ -849,7 +864,7 @@ mod program {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
     use std::path::{Path, PathBuf};
-    use std::process::Command;
+    use std::process::{Command, Stdio};
     use std::thread;
     use std::time::Instant;
 
@@ -857,9 +872,9 @@ mod program {
 
     use super::{
         EARLIER, HELD, HOLDS, NOTICED, OTHER, OVERFLOW, PAST, PROBE, RECORD, SEED, STATED, STOPS,
-        Scene, Served, TURN, WRITE_SIGNALS, asked, bound, checked, client, complete, entries,
-        filled, held, idle, keyed, nonce, probed, ran, reload, replied, scripted, served, serving,
-        sessionless, shipped, stands, symlink, unit, valued,
+        Scene, Served, TURN, WRITE_SIGNALS, asked, bound, checked, client, complete, ended_by,
+        entries, filled, held, idle, keyed, nonce, probed, ran, reload, replied, scripted, served,
+        serving, sessionless, shipped, stands, symlink, unit, valued,
     };
 
     /// Both programs compile under [`BUILD`] against the one header and
@@ -1344,13 +1359,16 @@ mod program {
     }
 
     /// A start whose `ready` record failed, and whose name could not be
-    /// taken away, is stopped ahead of the word that says so. The stand-in
-    /// fills the pipe at the error stream at the start and makes a file at
-    /// the stop, and this case reads that stream only once the file stands.
-    /// A service that writes the word first waits there for a reader, with
-    /// its runtime up: the file then never stands.
+    /// taken away, gives up the word that says so where its error stream
+    /// takes none, and ends. The stand-in fills the pipe at the error stream
+    /// at the start and makes a file at the stop. Nobody reads that pipe
+    /// until both processes are gone: the service, and a `stop` that runs
+    /// beside it from that file on and waits for the service's lock. A
+    /// service that waits for a reader of its word, ahead of its stop or
+    /// behind it, holds the lock for as long and is up at the limit, and so
+    /// is the `stop`.
     #[test]
-    fn a_start_whose_error_stream_takes_no_word_is_stopped_ahead_of_its_word_of_the_record() {
+    fn a_start_whose_error_stream_takes_no_word_gives_it_up_and_ends_with_a_stop_beside_it() {
         let scene = Scene::made();
         let service = scripted(&scene.own, RECORD);
         let called = scene.own.join("stopped");
@@ -1364,20 +1382,25 @@ mod program {
         // The pipe of the service's standard output stays open to its end: its line is left unread.
         let (mut unit, manager, _out) = unit(&scene.words(&scene.key), &service, &scripts);
         let began = Instant::now();
-        while !called.exists() {
-            if began.elapsed() > STOPS {
-                let _ = unit.kill();
-                let _ = unit.wait();
-                panic!("the stop was not called in {STOPS:?} beside a full error stream");
-            }
-            let ended = unit.try_wait().expect("the service is waited for");
-            assert_eq!(ended, None, "premise: the word waits for a reader");
+        while !called.exists() && began.elapsed() < STOPS {
             thread::sleep(TURN);
         }
-        let run = unit.wait_with_output().expect("the service ends");
-        assert_eq!(run.status.code(), Some(1), "{run:?}");
+        let state = scene.state.to_str().expect("the path is text");
+        let mut stop = Command::new(&service);
+        stop.args(["stop", "--state", state, "--", "true"]);
+        let mut stop = stop.stderr(Stdio::null()).spawn().expect("the stop starts");
+        let ended = [&mut stop, &mut unit].map(|process| ended_by(process, began + STOPS));
+        assert!(called.exists(), "premise: the runtime was stopped");
+        assert_eq!(
+            ended,
+            [Some(1); 2],
+            "the stop, and the service with its error stream full"
+        );
+        let run = unit
+            .wait_with_output()
+            .expect("the service's error stream is read");
         let said = String::from_utf8_lossy(&run.stderr);
-        assert_eq!(said.trim_start_matches('\n'), stands("ready"));
+        assert_eq!(said.trim_matches('\n'), "", "the word was given up");
         let still = manager.set_nonblocking(true);
         still.expect("the notify socket's wait is taken off");
         assert!(

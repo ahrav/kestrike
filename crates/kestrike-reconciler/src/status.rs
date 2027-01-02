@@ -716,9 +716,9 @@ pub fn publish(
 }
 
 /// [`publish`], with its caller's `sync_named`. It is asked of the seal behind the sync that follows the seal's
-/// rename, or of the directory where the tick has no seal, and of the document behind the last sync. Each descriptor
-/// that it asks is taken before the first change of `status.sealed` or `status.json`, so a tick that lacks one leaves
-/// both as they stood. A staging entry can already have changed then.
+/// rename, or of the held directory itself where the tick has no seal, and of the document behind the last sync. The
+/// two staged files are made before the first change of `status.sealed` or `status.json`, and no descriptor is taken
+/// behind them, so a tick that lacks one leaves both as they stood. A staging entry can already have changed then.
 fn published(
     directory: &HeldDirectory,
     document: &Value,
@@ -728,13 +728,11 @@ fn published(
     let mut text = serde_json::to_vec_pretty(document).map_err(io::Error::other)?;
     text.push(b'\n');
     let (json, document) = stage(directory, JSON, &text).map_err(named(JSON))?;
-    let sealing = match sealed {
-        Some(bytes) => stage(directory, SEALED, bytes).map(|(staged, file)| (Some(staged), file)),
-        None => (directory.as_fd().try_clone_to_owned()).map(|held| (None, held.into())),
-    };
-    let (seal, asked) = sealing.map_err(named(SEALED))?;
+    let seal = sealed
+        .map(|bytes| stage(directory, SEALED, bytes).map_err(named(SEALED)))
+        .transpose()?;
     match &seal {
-        Some(staged) => directory
+        Some((staged, _)) => directory
             .rename(OsStr::new(staged), OsStr::new(SEALED))
             .map_err(named(SEALED))?,
         None => match directory.unlink(OsStr::new(SEALED)) {
@@ -745,7 +743,8 @@ fn published(
         },
     }
     directory.sync().map_err(named(SEALED))?;
-    sync_named(&asked).map_err(named(SEALED))?;
+    let asked = seal.as_ref().map_or(directory.file(), |(_, file)| file);
+    sync_named(asked).map_err(named(SEALED))?;
     directory
         .rename(OsStr::new(&json), OsStr::new(JSON))
         .map_err(named(JSON))?;
