@@ -4328,15 +4328,21 @@ fn relocated(lane: &Lane, krate: PathBuf) -> Relocated {
 }
 
 impl Relocated {
-    /// `records_at_both_prefixes` runs `install.sh record` over the first install and then over
-    /// the second, each against the first's record without a lineage. It panics unless each run
-    /// exits 0 and leaves the record equal to its head followed by `source()` and
-    /// `inputs_of(&build)`, where `build` contains that install's `build.txt`.
+    /// `records_at_both_prefixes` is [`Relocated::records`] over the first install and then over
+    /// the second.
     fn records_at_both_prefixes(&self, lane: &Lane) {
         let installs = [
             (&self.first, "the record's own prefix"),
             (&self.second, "the second prefix"),
         ];
+        self.records(lane, &installs);
+    }
+
+    /// `records` runs `install.sh record` over each install of `installs`, in their order, each
+    /// against the first's record without a lineage. It panics unless each run
+    /// exits 0 and leaves the record equal to its head followed by `source()` and
+    /// `inputs_of(&build)`, where `build` contains that install's `build.txt`.
+    fn records(&self, lane: &Lane, installs: &[(&PathBuf, &str)]) {
         for (install, place) in installs {
             written(&self.record, &self.head);
             let step = recorded(lane, &self.krate, install, None);
@@ -4350,6 +4356,36 @@ impl Relocated {
             let lineage = format!("{}{}", source(), inputs_of(&build));
             assert_eq!(read(&self.record), format!("{}{lineage}", self.head));
         }
+    }
+
+    /// `refused_for_its_raw_digest` is whether `step`, a run of `install.sh record` over the
+    /// second install against the first's record without a lineage, is the script's refusal of
+    /// that install for the digest of its raw bytes. The run exits 1. The last line it wrote on
+    /// standard error is the script's line for a header digest that is not the record's, whole:
+    /// it gives the record the digest of the first install's headers and the install the digest
+    /// of the second's, each of the raw bytes and each [`summed`] here from the install's files.
+    /// No other line names either digest, and the record holds its head, byte for byte.
+    fn refused_for_its_raw_digest(&self, step: &Run) -> bool {
+        let (recorded, raw) = (summed(&self.first, None), summed(&self.second, None));
+        let record = self
+            .record
+            .strip_prefix(&self.krate)
+            .expect("the record stands under the scratch crate");
+        let line = format!(
+            "install.sh: {} records headers with digest {recorded}, and this install's headers \
+             digest {raw}; run regenerate.sh against this install, then install.sh record {}",
+            record.display(),
+            shown(&self.second)
+        );
+        let naming: Vec<&str> = step
+            .stderr
+            .lines()
+            .filter(|line| line.contains(&recorded) || line.contains(&raw))
+            .collect();
+        step.code == Some(1)
+            && naming == [line.as_str()]
+            && step.stderr.lines().last() == Some(line.as_str())
+            && read(&self.record) == self.head
     }
 }
 
@@ -4381,14 +4417,34 @@ fn two_installs_that_differ_in_their_prefix_alone_digest_alike_and_record() {
 
 /// The control of the case above. The planted defect is [`raw_digest_crate`]: the digest script
 /// leaves the replacement out and hashes the raw bytes of each install. `install.sh record` then
-/// refuses the install at the second prefix, and the assertion of
-/// [`Relocated::records_at_both_prefixes`] on that run's exit fails behind the run at the
-/// record's own prefix, which passes.
+/// takes the install at the record's own prefix, which [`Relocated::records`] holds, and refuses
+/// the install at the second prefix for its raw digest. The case's assertion fails on that
+/// refusal, as [`Relocated::refused_for_its_raw_digest`] tells it, and on no other end of the
+/// run at the second prefix. Another exit, a launcher or a tool that did not start, another last
+/// line, the two digests in each other's place and a record that moved each reach the case's
+/// last line, which panics in other words than the expected ones, so the case fails. What the
+/// run said goes to standard error ahead of that line and into no panic's message.
 #[test]
-#[should_panic(expected = "install.sh record refused the install at the second prefix")]
+#[should_panic(
+    expected = "install.sh record refused the install at the second prefix for its raw digest"
+)]
 fn negative_control_a_digest_of_the_raw_bytes_is_refused_at_the_second_prefix() {
     let lane = Lane::new();
-    relocated(&lane, raw_digest_crate(&lane)).records_at_both_prefixes(&lane);
+    let pair = relocated(&lane, raw_digest_crate(&lane));
+    pair.records(&lane, &[(&pair.first, "the record's own prefix")]);
+    written(&pair.record, &pair.head);
+    let step = recorded(&lane, &pair.krate, &pair.second, None);
+    assert!(
+        !pair.refused_for_its_raw_digest(&step),
+        "install.sh record refused the install at the second prefix for its raw digest"
+    );
+    eprintln!(
+        "exit {:?}; the record: {:?}; standard error: {}",
+        step.code,
+        read(&pair.record),
+        step.stderr
+    );
+    panic!("at the second prefix install.sh record ended otherwise than by that refusal");
 }
 
 /// `summed` is the digest the script's header states, taken here from the files of `install`:
