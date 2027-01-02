@@ -7699,8 +7699,8 @@ fn watched_exit(
 /// agent's last turn is fresh turns it healthy at the first alone, where no turn stands at the time asked. Under
 /// `Rerun` and under none the host reads healthy at each status, at each turn beside the duties that took no status,
 /// behind the tenure and past the staleness bound.
-/// Under `Held` it reads healthy at each turn that took no status ahead of the first `Withdrawn` status, the turns
-/// ahead of the first status among them, and a later such turn is held to no bit. The
+/// Under `Held` each turn beside the duties that took no status reads the bit of the last status ahead of it, behind a
+/// withdrawal as ahead of it, and the turns ahead of the first status read healthy. The
 /// four cases are a requested restart, a transfer the store commits beside a prompt sync and beside a trailing one, and
 /// a transfer whose reply is lost and whose write did not commit. They take three roads of the duties, and the agent
 /// receives no `Closing` status on any. It takes the link's cell once ahead of each turn of the duties, so a status
@@ -7791,12 +7791,12 @@ fn a_planned_exit_under_the_label_held_reads_unhealthy_until_the_record_moves_or
                 under(behind[0]),
                 "{arm}: the health bit behind the exit's turn, past the staleness bound and inside the grace"
             );
-            // The first two statuses are the `Serving` ones, so a turn behind a third stands behind a withdrawal.
+            // A turn that took no status reads the bit of the last status ahead of it, and healthy ahead of the first.
             let unreported = watched.idle.iter().any(|&(ahead, _)| ahead == 0);
-            let healthy = (watched.idle.iter())
-                .all(|&(ahead, healthy)| healthy || (label == Some(Ended::Held) && ahead > 2));
+            let kept = (watched.idle.iter())
+                .all(|&(ahead, healthy)| healthy == (ahead == 0 || under(at_each[ahead - 1])));
             assert!(
-                unreported && healthy,
+                unreported && kept,
                 "{arm}: the health bit at each turn that took no status, one ahead of the first status among them: {:?}",
                 watched.idle
             );
