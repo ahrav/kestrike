@@ -4,7 +4,11 @@ What reads as a whole record was ruled in place of the repository's owner:
 the start decides by the pair `held` alone and errs to the refusal. The forms
 below that go beyond that ruling are this entry's. The record's first line
 is one of them: the start asks the format too, which is more than the
-ruling and not less.
+ruling and not less. This entry replaces in part the fourth point of the
+entry of 2026-12-26 in `docs/DECISIONS.md` on a start of `kestrike-client`
+over a held `end` record, which says that the C program removes the records
+of its state directory unread: it reads an earlier `end` record ahead of
+its removal now, and refuses a held one.
 
 ## The rule as it holds
 
