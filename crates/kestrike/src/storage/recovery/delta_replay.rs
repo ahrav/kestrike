@@ -573,6 +573,10 @@ pub(crate) enum Plant {
     OwnStart,
     /// A checkpoint row and a journal record each give the tail unit one above the one they state.
     PlaceOff,
+    /// As `PlaceOff` for an even unit, and an odd one as it is stated.
+    EvenPlaceOff,
+    /// A replay that keeps no places clears bit 12 of the tail of each insert that states one.
+    DropTailBit,
 }
 
 #[cfg(test)]
@@ -587,7 +591,8 @@ pub(super) fn planted(plant: Plant) -> bool {
 
 #[cfg(test)]
 pub(super) fn misplaced(unit: u64) -> u64 {
-    unit + u64::from(unit != 0 && planted(Plant::PlaceOff))
+    let off = planted(Plant::PlaceOff) || unit.is_multiple_of(2) && planted(Plant::EvenPlaceOff);
+    unit + u64::from(unit != 0 && off)
 }
 
 /// The end of the delta region of `layout` for `suffix`: its start plus the region's `J` blocks. A replay reads the
@@ -912,6 +917,14 @@ impl Fold {
         if planted(Plant::DropEarlier) {
             table.drop_key(&new.identity.key);
         }
+        #[cfg(test)]
+        let new = &{
+            let mut new = *new;
+            if new.place.is_some() && !self.limits.tails && planted(Plant::DropTailBit) {
+                new.tail &= !0x1000;
+            }
+            new
+        };
         let place = new.place.filter(|_| self.limits.tails);
         #[cfg(test)]
         let place = place.map(misplaced);

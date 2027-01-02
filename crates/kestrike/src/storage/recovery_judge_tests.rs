@@ -88,10 +88,16 @@ fn spared(bytes: &[u8], at: usize) -> Vec<u8> {
     bytes
 }
 
+/// `entries` as a load gives them that keeps no places.
+fn entry_alone(entries: &[Placed]) -> Vec<Placed> {
+    unplaced(entries.iter().map(|(entry, _)| entry.clone()))
+}
+
 /// Holds that every run of a load over `image` installs `entries`, in order and each in its place, and that a slot
 /// decodes in every unit with no entry withheld, so ENCODES-BACK bears on it. Unit 0 holds no entry, so the entries
 /// alone do not show its loss.
 fn loads_whole(stored: &Generation, image: &[u8], entries: &[Placed]) {
+    let states_places = stored.entries.iter().any(|(_, place)| place.is_some());
     let runs = match stored.format {
         Format::Slot(checkpoint) => {
             let load = stored.loaded(checkpoint, image);
@@ -99,9 +105,18 @@ fn loads_whole(stored: &Generation, image: &[u8], entries: &[Placed]) {
             assert_eq!(load.slot_withheld, 0);
             1
         }
-        Format::Blocks(_) => 2,
+        Format::Blocks(_) => 2 + 2 * usize::from(states_places),
     };
-    assert_eq!(stored.installs(image), vec![entries; runs]);
+    let installs = stored.installs(image);
+    assert_eq!(installs.len(), runs);
+    for install in installs {
+        let expected = if install.placed {
+            entries.to_vec()
+        } else {
+            entry_alone(entries)
+        };
+        assert_eq!(install.entries, expected);
+    }
 }
 
 /// The judge's literals match what each stored generation loads to, in order, in every run, and each stored unit
@@ -345,7 +360,7 @@ fn a_block_that_fails_one_checksum_alone_is_damaged_and_refused() {
 
 /// A damaged last block is damage in the run whose certified end is the suffix's end, which installs nothing. In the
 /// run whose certified end is the suffix's start it is the tail, and the inserts ahead of the last one, which spans
-/// both blocks, install.
+/// both blocks, install. The blocks that state places do so in the replay that keeps them and in the one that does not.
 #[test]
 fn a_damaged_last_block_is_damage_in_the_one_run_and_the_tail_in_the_other() {
     for n in [2, 3, 5] {
@@ -354,12 +369,19 @@ fn a_damaged_last_block_is_damage_in_the_one_run_and_the_tail_in_the_other() {
             unreachable!("generation {n} is blocks");
         };
         let image = flipped(stored.bytes, UNIT_LEN + HEADER);
-        let ahead = stored.entries[..stored.entries.len() - 1].to_vec();
+        let ahead = &stored.entries[..stored.entries.len() - 1];
         let (end, start) = (stored.units() as u64, 0);
-        let damage = stored.replayed(first, end, &image);
-        assert_eq!(damage, None, "generation {n}");
-        let tail = stored.replayed(first, start, &image);
-        assert_eq!(tail, Some(ahead), "generation {n}");
+        for shares in [false, true].into_iter().take(1 + usize::from(n == 5)) {
+            let damage = stored.replayed(first, (end, shares), &image);
+            assert_eq!(damage, None, "generation {n}");
+            let tail = stored.replayed(first, (start, shares), &image);
+            let expected = if shares {
+                ahead.to_vec()
+            } else {
+                entry_alone(ahead)
+            };
+            assert_eq!(tail.unwrap().entries, expected, "generation {n}");
+        }
     }
 }
 
@@ -443,14 +465,15 @@ fn a_nonzero_spare_table_entry_is_the_one_difference_an_accepted_unit_may_hold()
 /// The test recomputes the other two checksums so only the edited checksum fails. Every
 /// other byte is edited under its unit's three checksums computed again, so the edit lies behind every checksum: in
 /// the header's identity and lengths, in a sealed unit's write identities, in a count, a form, a reserved byte, a
-/// part's header or a record's body. The judge agrees with each image. In each generation some load installs an edited
-/// entry, so the walk reaches units that a reader accepts with their edit. A reader that passes over one of these bytes
+/// part's header or a record's body. The judge agrees with each image. In each generation some load installs an entry
+/// edited in a field of its own and not in its place alone, so the walk reaches units that a reader accepts with their
+/// edit. A reader that passes over one of these bytes
 /// accepts a unit that the sealer or the encoder writes otherwise, or reads past a unit's end. The walk takes seconds,
 /// so each generation's runs on a thread of its own.
 #[test]
 fn every_byte_of_each_stored_generation_edited_alone_under_checksums_that_hold_agrees() {
     let walk = |(n, stored): (usize, &Generation)| {
-        let foreign = |entry: &Placed| !stored.entries.contains(entry);
+        let foreign = |(entry, _): &Placed| !stored.entries.iter().any(|(held, _)| held == entry);
         let mut edited = 0;
         for place in 0..stored.bytes.len() {
             // The stored checksum that holds the byte, where one does, stays as the edit leaves it.
@@ -470,7 +493,9 @@ fn every_byte_of_each_stored_generation_edited_alone_under_checksums_that_hold_a
                 assert!(image != stored.bytes, "{at}");
                 let judged = stored.judged(&image);
                 assert!(judged.is_ok(), "{at}: {judged:?}");
-                edited += usize::from(stored.installs(&image).iter().flatten().any(foreign));
+                let installs = stored.installs(&image);
+                let mut installed = installs.iter().flat_map(|install| &install.entries);
+                edited += usize::from(installed.any(foreign));
             }
         }
         assert!(edited > 0, "generation {n}");
@@ -571,23 +596,51 @@ fn control_a_reader_that_admits_a_block_on_its_magic_alone_installs_a_foreign_en
     fails_on_magic_alone(&flipped(GENERATIONS[2].bytes, INSERT_KEY + 56), foreign);
 }
 
-/// A reader gives each place one unit above the stated one. The slot's first data unit holds a nonzero reserved byte,
-/// so it is damaged, and it stays so once the judge seals it again: no copy of the slot is accepted, ENCODES-BACK
-/// bears on none, and the place of an entry of the intact last unit is held by ENTRIES-OF-THE-STORED-IMAGE alone. Of
-/// the blocks, the last is damaged and the two inserts ahead of it state a place.
+/// A reader gives each place one unit above the stated one, and a reader gives an even place so and an odd one as it
+/// stands. Under the second the first insert of the blocks takes the place of the second, which keeps its own, so each
+/// of the two places is one that the generation states and the pair of entry and place is not. The slot's first data
+/// unit holds a nonzero reserved byte, so it is damaged, and it stays so once the judge seals it again: no copy of the
+/// slot is accepted, ENCODES-BACK bears on none, and the place of an entry of the intact last unit is held by
+/// ENTRIES-OF-THE-STORED-IMAGE alone. Of the blocks, the last is damaged and the two inserts ahead of it state a place.
 #[test]
-fn control_a_reader_that_gives_each_place_one_unit_off_installs_a_foreign_entry_beside_a_damaged_unit()
- {
+fn control_a_reader_that_gives_a_wrong_place_installs_a_foreign_entry_beside_a_damaged_unit() {
     let images = [(4, UNIT_LEN + HEADER + 6), (5, UNIT_LEN + HEADER)]
         .map(|(n, edited): (usize, usize)| flipped(GENERATIONS[n].bytes, edited));
-    let judged = || images.each_ref().map(|image| judge_recovery(image));
-    assert_eq!(judged(), [RecoveryVerdict::Agree { installed: true }; 2]);
-    PLANT.set(Some(Plant::PlaceOff));
-    let planted = judged();
+    let judged = |plant| {
+        PLANT.set(plant);
+        let judged = images.each_ref().map(|image| judge_recovery(image));
+        PLANT.set(None);
+        judged
+    };
+    assert_eq!(
+        judged(None),
+        [RecoveryVerdict::Agree { installed: true }; 2]
+    );
+    let foreign =
+        "a load over damaged units installs an entry that the stored generation does not hold";
+    for plant in [Plant::PlaceOff, Plant::EvenPlaceOff] {
+        assert_eq!(
+            judged(Some(plant)),
+            [RecoveryVerdict::Fails(foreign); 2],
+            "{plant:?}"
+        );
+    }
+}
+
+/// A replay on a volume whose objects share no tail page clears the highest set bit of the tail of each insert that
+/// states a place. The replay that keeps the places reads the same insert whole, so a judge that replays such blocks
+/// with places alone agrees.
+#[test]
+fn control_a_replay_that_keeps_no_places_and_drops_a_bit_of_a_tail_installs_a_foreign_entry() {
+    let image = flipped(GENERATIONS[5].bytes, UNIT_LEN + HEADER);
+    let agrees = RecoveryVerdict::Agree { installed: true };
+    assert_eq!(judge_recovery(&image), agrees);
+    PLANT.set(Some(Plant::DropTailBit));
+    let judged = judge_recovery(&image);
     PLANT.set(None);
     let foreign =
         "a load over damaged units installs an entry that the stored generation does not hold";
-    assert_eq!(planted, [RecoveryVerdict::Fails(foreign); 2]);
+    assert_eq!(judged, RecoveryVerdict::Fails(foreign));
 }
 
 /// The same reader admits a block whose header names another key, and one of an earlier session under checksums that

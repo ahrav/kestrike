@@ -2,18 +2,20 @@
 //! journal blocks, held as one [`RecoveryVerdict`] an image.
 //!
 //! An image is judged beside its stored generation, the committed fixture of its length that differs from it in the
-//! fewest units, the atomic one that states no place at a tie, so an image whose units all differ meets the atomic
-//! readers alone. A unit that differs is damaged where a checksum it stores fails the judge's own computation over the
-//! unit's fields, and intact where all of them hold. An image of no generation's length is refused: the verdict is
-//! agreement, with no load and no property checked.
+//! fewest units, the first of the nearest in the order of the fixtures, so an image whose units all differ meets the
+//! atomic readers alone. A unit that differs is damaged where a checksum it stores fails the judge's own computation
+//! over the unit's fields, and intact where all of them hold. An image of no generation's length is refused: the
+//! verdict is agreement, with no load and no property checked.
 //!
 //! - ENTRIES-OF-THE-STORED-IMAGE: where every differing unit is damaged, a load refuses, or each entry it installs
-//!   equals an entry of the stored generation in every field of [`CaptureEntry`] and in the place in a shared tail page
-//!   that the load gives it. A slot loads through [`SlotDecode`]. Blocks replay as one suffix, once with the certified
-//!   end at the suffix's end and once at its start, so a first hole is damage in the one run and can be the tail in the
-//!   other. A read the load asks for a second time returns the same bytes. A load installs what the decode or the
-//!   replay hands on as installable. The warm attach behind it does not run: it refuses a load with a withheld entry
-//!   and leaves out an entry that is expired or live-only.
+//!   equals an entry of the stored generation in every field of [`CaptureEntry`] and in its place: the unit of the
+//!   shared tail page that holds the entry's tail, or none. A slot loads through [`SlotDecode`]. Blocks replay as one
+//!   suffix, once with the certified end at the suffix's end and once at its start, so a first hole is damage in the
+//!   one run and can be the tail in the other. Each pair replays as on a volume whose objects share no tail page, where
+//!   a replay keeps no place and the entry alone is compared, and a pair that states places as on one whose objects
+//!   share them as well. A read the load asks for a second time returns the same bytes. A load installs what the decode
+//!   or the replay hands on as installable. The warm attach behind it does not run: it refuses a load with a withheld
+//!   entry and leaves out an entry that is expired or live-only.
 //! - ENCODES-BACK: an accepted journal block sealed again from its decoded parts equals its bytes, and so does an
 //!   accepted slot of the written form encoded again from its entries, and one of the form that states places from its
 //!   entries and the places its decode read. An accepted slot of the compact form, which no build writes, loads the
@@ -92,7 +94,8 @@ const HEADER_CRC: (usize, Checksum) = (12, header_crc);
 
 type Checksum = fn(&[u8; UNIT_LEN]) -> u32;
 
-/// The limits every generation loads under.
+/// The limits of a load over a volume whose objects share no tail page. [`Generation::replayed`] sets `tails` for one
+/// whose objects do.
 const LIMITS: LoadLimits = LoadLimits {
     payload_start: 0,
     payload_end: 1 << 20,
@@ -160,6 +163,14 @@ enum Format {
 /// An entry with the unit of the shared tail page that holds its tail, or `None` for one that ends in a unit of its
 /// own.
 type Placed = (CaptureEntry, Option<u64>);
+
+/// What one load installs, in stored order. `placed` says whether the load keeps the places that the entries state; the
+/// place of each is `None` where it does not.
+#[derive(Debug, PartialEq)]
+struct Install {
+    entries: Vec<Placed>,
+    placed: bool,
+}
 
 struct Generation {
     bytes: &'static [u8],
@@ -535,12 +546,19 @@ impl Generation {
     fn judged(&self, image: &[u8]) -> Result<bool, &'static str> {
         let differing = self.differing(image);
         let installs = self.installs(image);
-        let foreign = |entry: &Placed| !self.entries.contains(entry);
+        let foreign = |install: &Install| {
+            let held = |(entry, place): &Placed| {
+                let same =
+                    |(stored, unit): &Placed| stored == entry && (!install.placed || unit == place);
+                self.entries.iter().any(same)
+            };
+            !install.entries.iter().all(held)
+        };
         let held_to_load = |at: &usize| {
             let (stored, read) = (unit(self.bytes, *at), unit(image, *at));
             !intact(read) || seals_to(stored, read)
         };
-        if installs.iter().flatten().any(foreign) && differing.iter().all(held_to_load) {
+        if installs.iter().any(foreign) && differing.iter().all(held_to_load) {
             return Err(FOREIGN);
         }
         self.encodes_back(image)?;
@@ -553,20 +571,30 @@ impl Generation {
             self.encodes_back(&copy)?;
             self.refuses_other_lengths(&copy)?;
         }
-        Ok(installs.iter().any(|entries| !entries.is_empty()))
+        Ok(installs.iter().any(|install| !install.entries.is_empty()))
     }
 
     /// The entries of each load over `image` that installs.
-    fn installs(&self, image: &[u8]) -> Vec<Vec<Placed>> {
+    fn installs(&self, image: &[u8]) -> Vec<Install> {
         match self.format {
             Format::Slot(checkpoint) => {
                 let (load, places) = self.placed(checkpoint, image);
-                Vec::from_iter(installed(&load).map(|entries| given(entries, &places)))
+                let install = |entries| Install {
+                    entries: given(entries, &places),
+                    placed: true,
+                };
+                Vec::from_iter(installed(&load).map(install))
             }
-            Format::Blocks(first) => [self.units() as u64, 0]
-                .into_iter()
-                .filter_map(|certified| self.replayed(first, certified, image))
-                .collect(),
+            Format::Blocks(first) => {
+                let states_places = self.entries.iter().any(|(_, place)| place.is_some());
+                let volumes = [false, true]
+                    .into_iter()
+                    .take(1 + usize::from(states_places));
+                let ends = [self.units() as u64, 0];
+                let runs = volumes.flat_map(|shares| ends.map(|end| (end, shares)));
+                runs.filter_map(|run| self.replayed(first, run, image))
+                    .collect()
+            }
         }
     }
 
@@ -611,10 +639,15 @@ impl Generation {
         (load.expect("every unit landed and every job ran"), places)
     }
 
-    /// The live entries of a replay of `bytes` as one suffix from `first` whose first `certified` blocks lie below
-    /// its certified end, or `None` where the report holds the install. A replay keeps the places of its records only
-    /// on a volume whose objects share tail pages, so a generation that states one replays as on such a volume.
-    fn replayed(&self, first: Block, certified: u64, bytes: &[u8]) -> Option<Vec<Placed>> {
+    /// What a replay of `bytes` as one suffix from `first` leaves live, its first `certified` blocks below its
+    /// certified end, or `None` where the report holds the install. `shares` says whether the volume's objects share
+    /// tail pages: a replay keeps the places of its records on such a volume alone.
+    fn replayed(
+        &self,
+        first: Block,
+        (certified, shares): (u64, bool),
+        bytes: &[u8],
+    ) -> Option<Install> {
         let blocks = self.units() as u64;
         let prefix = Layout {
             units: FIRST_SLOT_UNIT + blocks,
@@ -634,14 +667,17 @@ impl Generation {
             true
         };
         let limits = LoadLimits {
-            tails: self.entries.iter().any(|(_, place)| place.is_some()),
+            tails: shares,
             ..LIMITS
         };
         let places = ReadPlaces::new(limits.slot_count);
-        let bounds = (&prefix, &limits, Some(&places));
+        let bounds = (&prefix, &limits, shares.then_some(&places));
         let (live, report, ..) = patch(self.write, reader, bounds, first.lsn, &[suffix], read)
             .expect("the judge's limits are valid");
-        report.installable().then(|| given(live, &places))
+        report.installable().then(|| Install {
+            entries: given(live, &places),
+            placed: shares,
+        })
     }
 
     /// Whether what a decoder accepts of `bytes` encodes back, as ENCODES-BACK states.
