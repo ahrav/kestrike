@@ -68,6 +68,7 @@ gives `NoWriterUpdate`.
 (b) Each call makes the calls of the segment, the marker, the writer's record
 and each clock that the checks alone make, in number and in order.
 
+<!-- figures: bound -->
 So a snapshot that a check refuses keeps that check's cause: an unordered
 body reads `UnorderedWriter`, a bound that passes its range reads `Malformed`,
 and a body before the checks' floor behind a shown suspend reads `Suspended`,
@@ -90,6 +91,7 @@ that judges an ordered snapshot is the reader's first ordered read of the
 segment, so a body that stood in the segment at construction and still stands
 there is the snapshot that reading judges.
 
+<!-- figures: bound -->
 **Cost.** One further publication of the daemon, at least, stands ahead of a
 reader's first trusted reading: the first reading that judges an ordered
 snapshot is not trusted, and the generation and body it judged are trusted by
