@@ -160,5 +160,12 @@ unwound as it did before, as a connect that never ran. The docs of
 `Fencer::unreturned` name the field and the method.
 
 The record `a-incarnation-ends-through-one-exit` of
-`verification/obligations.json` states the new reading in two changed
-clauses and one new clause of its invariant.
+`verification/obligations.json` keeps its invariant word for word, and
+the code does not keep two of its clauses for an end whose connect was
+called and unwound: `on no path whose connect never ran, or unwound and
+returned nothing` and `the transport returns in the result with no stop`.
+The record says so at the end of its field `reference`, under the words
+NOT KEPT, with what the code does at that end, the reason and the case
+that shows it. The two clauses stay owed to a ruling and are not
+withdrawn. The record's fields `transition` and `tests` name what the
+cases of this change drive.
