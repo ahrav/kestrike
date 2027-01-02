@@ -173,8 +173,8 @@ pub(super) struct Line {
 pub(crate) type Create<'c> = dyn Fn(&Path, &str) -> io::Result<Box<dyn Journal>> + 'c;
 
 /// The record's file. The writes record's file in `hold` is its twin, which holds its name to its file ahead
-/// of each append; this one appends to the file it created, whatever its name holds since.
-struct Appender(File);
+/// of each append; this one appends to the file it holds, whatever its name holds since.
+pub(super) struct Appender(pub(super) File);
 
 impl Journal for Appender {
     fn append(&mut self, bytes: &[u8]) -> io::Result<()> {

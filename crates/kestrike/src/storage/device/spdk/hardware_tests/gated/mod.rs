@@ -61,5 +61,7 @@ mod status;
 pub(super) mod successor;
 mod successor_tests;
 mod takeover;
+mod tries;
+mod tries_tests;
 pub(super) mod zone;
 pub(super) mod zone_tests;

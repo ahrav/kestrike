@@ -389,6 +389,13 @@ impl Given {
         .launched()
     }
 
+    /// The instant that a `fill` itself serves: a held instant of a write, a point, or `streaming`. Beside one
+    /// the fill relays the instant and reads a cut from the first error of its call. At an instant of the pass
+    /// and at `late` it serves none, and exits as with no instant.
+    pub(crate) fn served(&self) -> Option<Instant> {
+        (self.instant).filter(|instant| instant.pass().is_none() && *instant != Instant::Late)
+    }
+
     /// The refusal of a tenure that was given `late` and no timeout: it names the timeout's variable.
     pub(crate) fn untimed() -> String {
         format!(

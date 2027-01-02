@@ -191,6 +191,7 @@ use super::instant::Instant as State;
 use super::instants::{self, Armed, Given, Instant, Record, recorded};
 use super::late_completion::{self, Settled};
 use super::takeover::{self, Form, Taken, Taking};
+use super::tries::{Inputs, Seams, Tries};
 
 const SECOND: &str = "second-fill";
 /// The period at which a command reads the state directory for the owner's record.
@@ -807,11 +808,15 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 }
 
 pub(crate) fn fill_in(var: Var<'_>, exercise: Exercise, state: StateDir) -> i32 {
-    match Given::read(var).and_then(|given| given.leaving(var)) {
-        Ok(given) => {
+    let given = Given::read(var).and_then(|given| given.leaving(var));
+    match given.and_then(|given| Ok((given, Inputs::read(var)?))) {
+        Ok((given, inputs)) => {
             let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
             let out = &mut Printed;
-            filling(&exercise, state, &given, commands::remote, timing, out)
+            let tries = Tries::new(inputs, &given, Seams::host());
+            let connect = tries.connecting(commands::remote);
+            let exit = filling(&exercise, state, &given, connect, timing, out);
+            tries.printed(exit, out)
         }
         Err(why) => usage(&why),
     }
@@ -1021,9 +1026,7 @@ pub(super) fn filling_with<C: Call>(
     let limit = &Mutex::new(None);
     let unrelayed = &noted.lost;
     let half = asks_behind(exercise.keys);
-    // The instant that the fill itself serves: at an instant of the pass it serves none, and at `late` none.
-    let instant =
-        (given.instant).filter(|instant| instant.pass().is_none() && *instant != Instant::Late);
+    let instant = given.served();
     let ask = (instant == Some(Instant::Streaming)).then_some((at, half, asking));
     let any_launch = Base {
         launch: None,

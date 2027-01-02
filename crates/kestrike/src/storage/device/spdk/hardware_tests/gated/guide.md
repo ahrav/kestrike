@@ -406,7 +406,135 @@ of a line lacks it, and one cut inside a line leaves bytes with no line feed beh
 a failed append does. The record appends to the file it created and does not hold its name to that file
 ahead of an append, as `cell-writes` does: a record unlinked, replaced or cut short beside its owner keeps
 taking lines that its name no longer holds. The lines join nothing: a line names no try of a fill and no
-ledger row.
+ledger row. The crash exercise's `fill` joins its own tries to them by their order, as "The tries record"
+states.
+
+## The tries record
+
+The crash exercise's `fill` (`storage::device::spdk::hardware_tests::gated::crash::fill`) records each try of
+each put and each invalidation that it sends, and sends an act that was not acknowledged again inside a bound.
+It reads two variables of its own, which no other case reads:
+
+| Variable | Value |
+| --- | --- |
+| `KESTRIKE_CELL_FILL_BOUND_MS` | the bound of an act's resends in milliseconds, counted from the act's first send: a whole number of 1 to 600000, and 1000 where unset or empty. |
+| `KESTRIKE_CELL_FILL_PAUSE_MS` | the pause between a try's end and the next send in milliseconds: a whole number of 0 to 1000, and 10 where unset or empty. |
+
+Another word exits 2 ahead of the fill, behind the refusals of the instant's, the stream's and the pattern's
+end's words, with the variable's name and the values it admits.
+
+**The resend.** For each put and each invalidation that the fill's loop hands down, the fill reads its clock,
+hands the request to the owner's channel, reads the clock again, and appends and syncs the try's line ahead
+of everything else. An acknowledgment goes to the loop, which writes its one ledger row. Each other end is a
+try with no acknowledgment: a `refused` reply, another reply that is no acknowledgment, an error, a channel
+that ended. Where its reply reading lies less than the bound behind the act's first send reading, the fill
+pauses, dials the owner again where the call returned an error, and sends the same request again. A dial that
+fails is a try of its own, which sent nothing. The pause runs from the try's end, so a line whose sync
+outlasted it is followed by the next send at once. The bound is held once more at the reading ahead of each
+later send, so a bound that passed inside the sync, the pause or the dial sends nothing more. Where the bound
+has passed, the last reply or error goes to the loop as it stands: the fill ends at 1 and sends nothing more.
+A try's wait is the exercise's limit, `KESTRIKE_CELL_LIMIT_S`, which is one second at the least, so under
+the bound's default a try with no reply is its act's last.
+
+The fill sends nothing again behind the channel's text for an owner of another run or cycle, behind a reply
+under another session than the open record's, behind a reading of its clock that is absent or lies ahead of
+an earlier one, and behind a line that it could not append and sync. Beside an instant that the fill serves,
+a held instant of a write, a point or `streaming`, an error of a call is entered and handed to the loop at
+once and is never dialled again: the act in flight waits there for the kill, and the fill reads the cut from
+that first error's text. So the lines `HELD` and `INSTANT` and each exit beside an instant are as "The crash
+exercise's cases" states them. A `refused` reply is sent again beside an instant as beside none. A get passes
+through with no line and is sent once. The `fill` command itself is still not retried.
+
+A put's bytes are a function of the seed, the key, the version and the class's lengths, and the act in hand
+is sent again ahead of the key's next act, so a second send carries the first one's bytes. The owner
+acknowledges a put of a version that it already published; a case over the simulated owner holds that.
+
+**The record** is `cell-tries` in the state directory, at mode 0600. The fill creates it at its first put,
+behind its dial and ahead of that put's send, so a fill that sent no act leaves none. It is one of the eight
+entries that a fill reserves in the directory, and the fill creates it, as it creates the ledger, behind both
+of its looks at that reserve. A fill writes one
+header line and then one JSON line for each try, each synced ahead of the next send. The header's members, in
+the line's order:
+
+| Member | Value |
+| --- | --- |
+| `form`, `run`, `cycle` | the cell's form, the run and the cycle |
+| `start`, `session` | the ordinal of the cycle's last start, and the session of its open record |
+| `bound_ms`, `pause_ms` | the fill's two inputs |
+| `limit_s` | the exercise's limit, which bounds one try's wait |
+| `boot_id` | the host's boot id, or `null` where the host shows none |
+| `host_time` | whether the fill's readings are the host's `CLOCK_MONOTONIC`, by the cell's own read of the time namespace |
+
+A try's members, in the line's order:
+
+| Member | Value |
+| --- | --- |
+| `seq` | the line's place behind its header, from 0 |
+| `place` | the act's place in the pattern, from 0 behind its header; `null` for a put outside the pattern's order, which a stream's refill is |
+| `op`, `key`, `version` | `fill` or `invalidate`, and the request's key and version |
+| `try` | the count of the act's tries, from 1 |
+| `session` | the session of the reply; `null` with no reply |
+| `outcome` | the cell's fold of the reply, `acked`, `refused` or `error`; `none` with no reply |
+| `why` | with no reply, the channel's text, or the dial's for a try whose dial failed; `null` beside a reply |
+| `send_us` | the fill's clock ahead of the request's hand to the channel, or ahead of the dial of a try whose dial failed |
+| `reply_us` | the fill's clock behind the reply, the error or the failed dial |
+
+A member with no value is `null`, never 0, and a reading that the clock did not give is `null`. A try whose
+call or dial unwound is entered with what was known at the unwind. A second fill of one cycle, behind a former
+owner's rows or a generation change, appends a further header to the same file, and its `seq` and `place`
+count from 0 again. A record that stands from another run or cycle ends the case at 1 ahead of any send. So
+does a standing record that the reader refuses. The reader refuses a line with a member outside the two
+tables, takes a file of at most 256 MiB, and tells a cut last line from a whole one: the bytes with no line
+feed at the file's end, and a line that is no entry directly ahead of a later fill's header, which that
+fill closed with a line feed. The writer holds the record to no length. At the append that takes it past 256
+MiB the fill says so once on the error stream and goes on: it sends each act and writes each row and each
+line as before.
+
+**The lines.** Behind the fill's return, with the watcher ended and behind `FILLED`, `HELD` and `INSTANT`,
+the case reads `cell-tries` back with the endings record `cell-endings.<start>` of each start that a header
+names, through that record's reader, and prints lines of three tags, each in the form of `FILLED`. The three
+tags `TRY`, `ENDING` and `TRIES` are new with this record; a reader of the fill's output by tag meets them
+behind the lines it knew. A fill that handed down no put wrote no header and prints none of them.
+
+A try with a reply joins the owner's line of its session, operation, key and version by order: the k-th such
+try to the line whose `arrival` is k. Where the counts of such tries and of such lines differ, or the lines'
+arrivals are not 1 to their count, each try of the act reads `unjoined`, and so does a try with no reply. No
+number is guessed, and `unjoined` counts as no status. The owner writes a line at the end of the turn that
+sent the reply. Where a try with a reply has no line yet, the case reads the endings records again every 10 ms
+for at most one bound, so a fill whose start armed no endings record stands still for one bound behind its
+last act and reads every try `unjoined`.
+
+- `TRY <place> <op> <key> <version> <try> <outcome> <status> <phase> <us>`, one for each try of this fill,
+  in the record's order. `<status>` is the joined line's number, `none` for a joined line with none, or
+  `unjoined`; `<phase>` is the joined line's stage, `none` or `unjoined` the same way; `<us>` is the time
+  from the try's `send_us` to its `reply_us`, and `null` where one of the two is absent or the second lies
+  ahead of the first. `<place>` is `null` as in the record.
+- `ENDING <op> <key> <version> <arrival> <ending> <status> <phase>`, one for each line of the owner's record
+  of an act whose counts differ, in that record's order, so a line that no reply answers, as the line of an
+  act that ended behind a stop request is, stands in the output.
+- `TRIES acts=<n> tries=<n> unacknowledged=<n> longest_us=<n> bound_ms=<n> pause_ms=<n>`, last. `longest_us`
+  is the longest time from an act's first send to the reply of its last unacknowledged try: `none` where no
+  act holds an unacknowledged try, and `null` where a reading of such a time is absent.
+
+The case prints no count by status: a reader takes one from the `TRY` lines and labels it as taken from them.
+An endings record that its reader refuses joins nothing; the case tells the refusal on the error stream, and
+its exit stays.
+
+**The exits** are the fill's: 0, 1 behind an act whose bound passed, as behind every act that failed, and 2
+for a refused input. A fill that would end at 0 ends at 1 where a line of the record could not be appended
+and synced, where the record cannot be read back, a record past 256 MiB among those, and where standard
+output refuses a line; the case tells the cause on the error stream. Behind a line that could not be written,
+the reply of that try still goes to the loop, so an acknowledged act keeps its ledger row, and the fill sends
+no later request.
+
+**What the cell supplies.** The `fill` step starts the case as "The crash exercise's cases" states it, with
+the two variables where an order sets them. The order copies `cell-tries` with the cycle's other records, and
+`wipe` removes it with every other entry of the state directory.
+
+**What the record does not show.** The time is the fill's own clock from send to reply, not the owner's time
+for the act. Where `host_time` reads false, the readings stand apart from the cycle's stamps, and no offset
+is made up. A run with no refused put sets no bound on one. A try in flight when the fill itself is cut, an
+act held at a named instant among them, has no line: a line is written behind the try's end.
 
 ## The takeover's word
 
