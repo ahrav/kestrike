@@ -470,26 +470,51 @@
 //!   of its attempts as `attempts` and, for a put that did not publish,
 //!   the owner's status of its latest attempt that ended `Failed` as
 //!   `refused`, whatever the last attempt's ending: an attempt the limit
-//!   cut says nothing of the owner. NOT KEPT for an attempt that ended
-//!   `Published` under a session that the word did not read, with time
-//!   left for the rest and a further attempt: the word puts again, and
-//!   only where no later attempt publishes is its answer that attempt's
-//!   and not the last one's, so that the reply of a service that is not
-//!   contained reads `ok`, shown by the case
+//!   cut says nothing of the owner.
+//!   NOT KEPT for the end of a put of which an attempt was
+//!   started behind its first `Published` one: that attempt's
+//!   session was not read and time was left for the rest
+//!   and a further attempt, so the word put again, shown by the case
 //!   `a_put_that_published_unread_and_was_then_left_unanswered_replies_with_its_published_attempt`
-//!   of `crates/kestrike/src/native/hosted/words_tests.rs`; kept for such
-//!   an attempt at the limit, where the word ends with it as its answer,
-//!   shown by the case
-//!   `a_put_whose_owner_was_replaced_ahead_of_the_second_read_of_its_row_states_no_session`
-//!   of that file, for a put whose first `Published` attempt had its
-//!   session read, shown by the case
+//!   of `crates/kestrike/src/native/hosted/words_tests.rs`. NOT KEPT
+//!   for the end at a submit that the table refused for another cause
+//!   than want of a free entry: no wait follows such a refusal and
+//!   the word ends at once, at neither the first `Published` nor the
+//!   limit, and no case holds that end. NOT KEPT for the answer of
+//!   a put of which some attempt ended `Published` and the final one
+//!   did not: the answer is the ending of the latest attempt that ended
+//!   `Published`, so the reply of a service that is not contained reads
+//!   `ok`, shown by the first case. NOT KEPT for the count of attempts in
+//!   two replies: that of a service that reads contained behind the step,
+//!   `failed code=check:contained` with no other pair, shown by the case
+//!   `every_step_of_a_contained_runtime_replies_the_one_contained_error`
+//!   of that file, and that of a put behind kept puts that fill a
+//!   frame, `failed code=check:frame` with no submit, shown by the case
+//!   `a_put_behind_a_history_that_fills_the_frame_is_refused_ahead_of_its_submit`
+//!   of that file. Kept for the end of every other put: of one whose
+//!   first `Published` attempt had its session read, shown by the case
 //!   `a_put_whose_attempt_began_with_no_session_states_the_session_it_published_under`
-//!   of that file, for a put of which no attempt published, whose answer
-//!   is its last attempt's ending beside the status of its latest refusal,
-//!   shown by the cases
+//!   of that file; of one whose first `Published`
+//!   attempt left no time for the rest and a further
+//!   attempt, which ends at the limit, shown by the case
+//!   `a_put_whose_owner_was_replaced_ahead_of_the_second_read_of_its_row_states_no_session`
+//!   of that file; and of one of which an attempt ended
+//!   `Stopped` or `Contained`, behind which the older sentence
+//!   submits nothing, by the ending alone, shown by the case
+//!   `the_put_word_submits_again_behind_each_ending_but_published_stopped_and_contained`
+//!   of that file. Kept for the answer of a put whose final attempt
+//!   ended `Published`, as the two cases of the kept end show,
+//!   and of a put of which no attempt did, whose answer is its last
+//!   attempt's ending beside the status of its latest refusal: the cases
 //!   `a_put_the_owner_refuses_is_put_again_and_its_reply_names_the_last_status`
-//!   and `a_put_refused_and_then_left_unanswered_names_the_status_of_its_latest_refusal`
-//!   of that file, and for the count of attempts in every reply. It ends at
+//!   and
+//!   `a_put_refused_and_then_left_unanswered_names_the_status_of_its_latest_refusal`
+//!   of that file hold that such a reply reads `failed` with two attempts
+//!   or more and the status of the latest refusal, the second that its put
+//!   fact is no `Failed`, and no case holds that the fact names the last
+//!   attempt's ending. Kept for the count of attempts in the reply of a
+//!   put that made an attempt and whose service does not read contained
+//!   behind it. It ends at
 //!   the first attempt that ends `Published` with the
 //!   same session read ahead of its submit and behind its completion, as
 //!   stated below; at an attempt that ends `Stopped` or `Contained`; at a
@@ -640,14 +665,18 @@
 //! the bytes the seed gives, the miss names the seed's absent key and reads
 //! `Missing`, and `--gets` gets
 //! from `--threads` threads read `Complete` with their objects' digests.
-//! NOT KEPT under `restart` and `takeover`: a get of another object than
-//! the last put's may read `Missing` and `ok` still reads true, with `open`
-//! at `cold`, shown by the first row of the case
+//! NOT KEPT under `restart` and `takeover` for a status in
+//! which a get of another object than the last put's read
+//! `Missing`: `ok` still reads true, with `open` at `cold` where
+//! a get of the fill set missed, shown by the first row of the case
 //! `check_requests_under_an_arm_holds_the_owners_of_the_last_two_puts_and_their_tenures`
-//! of `crates/kestrike/tests/client_cli.rs`; kept under `control` and,
-//! under each arm, for the gets of the last put's object, shown by that
-//! case's rows of a control over a missed fill set and of a restart whose
-//! last put read `Missing`. An event arm asks
+//! of `crates/kestrike/tests/client_cli.rs`, and at `warm` where each
+//! get of the fill set read exact and an earlier put's object missed,
+//! for which that case holds no row. Kept under each arm for a status
+//! with no missing read, shown by that case's row of a restart over a
+//! warm owner, and for the gets of the last put's object, shown by its
+//! row of a restart whose last put read `Missing`; kept under `control`,
+//! shown by its row of a control over a missed fill set. An event arm asks
 //! of the gets what the next paragraph states.
 //! It takes `--threads` and `--gets` as `concurrent-gets` does and exits 2
 //! for a count that word refuses.

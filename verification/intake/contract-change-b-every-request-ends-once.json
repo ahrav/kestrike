@@ -1,7 +1,7 @@
 {
   "id": "contract-change-b-every-request-ends-once",
   "kind": "contract-change",
-  "changed": "The invariant of b-every-request-ends-once in verification/obligations.json holds its older clause again, word for word as it stood ahead of the change that replaced it: no call of the driver allocated. The later clause stands directly behind it as it stood and says how the record's cases count: the count of this thread's heap allocations (crates/kestrike/src/instrument.rs, allocations), read ahead of and behind each submit, cancel, take and turn of the driver that the scene makes, rose by none, with the simulated link's own allocations kept out of that count. Nothing that the record promised is taken out, and no line of the driver changes.",
+  "changed": "The invariant of b-every-request-ends-once in verification/obligations.json holds its older clause again, word for word as it stood ahead of the change that replaced it: no call of the driver allocated. The later clause stands directly behind it as it stood and says how the record's cases count: the count of this thread's heap allocations (crates/kestrike/src/instrument.rs, allocations), read ahead of and behind each submit, cancel, take and turn of the driver that the scene makes, rose by none, with the simulated link's own allocations kept out of that count. The record's reference holds its older words on the check again, the thread's allocation count around every call of the driver, and a notice behind them names the calls that no count brackets: those that a case makes on the driver by itself, beside the scene's methods. Nothing that the record promised is taken out, and no line of the driver changes.",
   "property_action": {
     "action": "added",
     "place": "obligation",
