@@ -1,11 +1,13 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::c_int;
+use std::fs::OpenOptions;
 use std::num::NonZeroU32;
+use std::os::unix::fs::FileExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use spdk_sys as sys;
@@ -22,7 +24,7 @@ use super::ena::{
 use super::env::Environment;
 use super::mempool::{PacketMempool, Role, entries};
 use super::mock;
-use super::pci::Function;
+use super::pci::{BUS_MASTER, Function};
 use super::pci_tests::Dir;
 use super::recovery::RecoveryWatch;
 use super::registration::ArenaRegistration;
@@ -103,10 +105,21 @@ type Stands = (u16, Option<bool>, fn() -> c_int);
 
 /// Drops a leased port that holds a receive pool, the claim of `address` and its environment's registrations, over `stands` and under `supervisor`: in a body that then panics with [`BODY`] where `unwinds`, and in one that returns otherwise.
 fn dropped_unproven(
+    stands: Stands,
+    address: &'static str,
+    supervisor: &Arc<Panics>,
+    unwinds: bool,
+) -> Left {
+    dropped_unproven_behind(stands, address, supervisor, unwinds, |_, _| {})
+}
+
+/// [`dropped_unproven`] behind `ahead`, which a case runs over the port and its function's directory once the port stands, ahead of the body that drops it.
+fn dropped_unproven_behind(
     (command, capabilities, stop): Stands,
     address: &'static str,
     supervisor: &Arc<Panics>,
     unwinds: bool,
+    ahead: impl FnOnce(&EnaPort<'_>, &Dir),
 ) -> Left {
     let dir = Dir::new(command, capabilities);
     let (env, arena) = (Environment::detached(), new_arena());
@@ -123,6 +136,7 @@ fn dropped_unproven(
     .driver_stop(move |_| stop())
     .claiming(address)
     .sharing(env.registrations());
+    ahead(&port, &dir);
     let ended = catch_unwind(AssertUnwindSafe(move || {
         let _port = port;
         if unwinds {
@@ -235,6 +249,65 @@ fn a_supervisor_that_panics_outside_an_unwind_leaves_its_own_panic_to_the_drop_s
     assert_eq!(
         (words, requests, held, register),
         (Some(NOT_CONTAINED), 1, true, 0)
+    );
+}
+
+/// The command register of a live function: memory decoding, bus-master enable and interrupt disable.
+const LIVE: u16 = 0x0406;
+
+/// The offset of the command register in a function's configuration space.
+const COMMAND_AT: u64 = 4;
+
+/// The calls of the driver's stop in the rows of the case below, which run in a child of their own.
+static DRIVER_STOPS: AtomicU32 = AtomicU32::new(0);
+
+/// A started port whose clear of bus mastering is written and reads back wrong, dropped on a thread that already unwinds under a supervisor that panics. The function's command register reads `0x0406`, the stop writes the clear, `0x0402`, and the device sets the bit again between that write and its read-back. The body's panic reaches the body's caller with its own payload, the supervisor was asked once, the driver's stop was not called, the port's lease keeps the registration from its undo, the command register reads bus mastering on, the port's address stays claimed, and a further attach at that address is refused by the lost port's name. The control drops the same port over a function that keeps the clear: the drop proves its stop with nobody asked, the driver's stop ran once, the register reads `0x0402`, the address is free, the environment names no lost port, and the lease that drops with the port still keeps the registration from its undo. The rows run in a child of the test executable, which writes each row's name to standard error ahead of the row, as the rows of the case of a supervisor that panics behind a body's unwind do.
+///
+/// The case rejects a drop that lets its supervisor's panic out on a thread that unwinds, which aborts the child at the first row: the body's panic is lost. It rejects a drop that makes no stop on a thread that unwinds: that drop asks nobody, returns the address and leaves the environment with no lost port to name, so the function is free for a further attach while its register reads bus mastering on. It rejects a stop that takes the clear's write for its proof and compares no read-back, which goes on to the driver's stop over a register that does not show the clear: the first row's count of the driver's stops reads it. The case of a supervisor that panics behind a body's unwind drives a register that refuses the clear ahead of its write, and passes such a stop. The control rejects a fixture that loses its port whatever the register reads.
+#[test]
+fn a_clear_that_reads_back_wrong_behind_a_body_s_unwind_asks_once_and_hands_nothing_back() {
+    crate::exact_child::run(
+        "native::ena_tests::a_clear_that_reads_back_wrong_behind_a_body_s_unwind_asks_once_and_hands_nothing_back",
+        Duration::from_secs(60),
+        || {
+            let stands: Stands = (LIVE, Some(false), || {
+                DRIVER_STOPS.fetch_add(1, Ordering::SeqCst);
+                0
+            });
+            // The device's own write between the clear and its read-back: bus mastering is on again.
+            let set_again = |port: &EnaPort<'_>, dir: &Dir| {
+                let config = OpenOptions::new()
+                    .write(true)
+                    .open(dir.0.join("config"))
+                    .unwrap();
+                port.stall_before_proof(move || {
+                    config
+                        .write_all_at(&LIVE.to_le_bytes(), COMMAND_AT)
+                        .unwrap();
+                });
+            };
+            let panics = || Arc::new(Panics(Recorder::new(), None));
+            let (lost, kept) = ("0000:6a:01.0", "0000:6a:01.1");
+            eprintln!("row: a clear the device undoes ahead of its read-back");
+            let left = dropped_unproven_behind(stands, lost, &panics(), true, set_again);
+            let undone = (left, DRIVER_STOPS.swap(0, Ordering::SeqCst));
+            eprintln!("row: the control, a clear the function keeps");
+            let left = dropped_unproven(stands, kept, &panics(), true);
+            let proven = (left, DRIVER_STOPS.swap(0, Ordering::SeqCst));
+            let hold = (true, Some(Err(PortError::LostPort(lost))));
+            assert_eq!(
+                undone,
+                ((Some(BODY), 1, true, LIVE, hold), 0),
+                "a clear that reads back wrong: the body's panic, one request to contain, the held \
+                 registration, the command register, the hold on the function, and no stop of the driver"
+            );
+            assert_eq!(
+                proven,
+                ((Some(BODY), 0, true, LIVE & !BUS_MASTER, (false, None)), 1),
+                "the control: the body's panic, no request, the registration held by the lease the \
+                 drop kept, the command register, no hold on the function, and one stop of the driver"
+            );
+        },
     );
 }
 
