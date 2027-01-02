@@ -8079,8 +8079,12 @@ always puts a different serial there, and the bind tool tells such a
 function by its mark, which `bind::attachment_change_tests` holds. It has no
 step either for a device replaced between a release's last comparison and
 its write: `depart` waits while a call names the address, and the bind tool
-compares ahead of each write and reserves no address, so its caller
-attaches and detaches nothing until the release has returned.
+compares the function at the address ahead of each driver write and each
+override write, and the ENI's listing ahead of its first network command and
+once more ahead of its route commands; ahead of that first listing it finds
+the ENI's network device by its MAC at the ENI's address and reads its index
+there. It reserves no address, so its caller attaches and detaches nothing
+until the release has returned.
 
 | Mutant | Breaks |
 |---|---|
