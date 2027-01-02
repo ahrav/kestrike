@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fresh-acquisition-resume-unfenced-holds-on-a-named-standby",
+  "kind": "contract-change",
+  "changed": "fresh-acquisition-resume-unfenced: the resume's admission gains one term on the shard record and loses none. A record that names a standby holds the resume ahead of its bump, with no store write and no device command, whether or not the volume record holds an attach of the standby's host, and the hold has no rerun, so the start parks at the restart's own Unheld refusal. Until this change the admission read no standby of the shard record: it held on a standby's attach in the volume record, and over a record that named a standby whose host held no attach it bumped, registered and acquired. The invariant keeps its earlier text whole and states the term behind it as a narrower admission. Every record, listing, page and Report that the admission refused before is refused as before.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fresh-acquisition-resume-unfenced",
+    "reason": "The record's invariant states the term. A row of the admission table sets the shard record's standby to a host that holds no attach in the volume record and requires the hold with the stored records, the commit counts and the store's count of received writes unchanged and no Report issued; over the earlier admission that row's resume ran. The table of reruns requires no rerun for it. The tenure model reads no standby in its admission, so the code refuses more than the model there and no case of the model shows the hold."
+  }
+}

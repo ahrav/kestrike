@@ -284,6 +284,23 @@ fn record_rows() -> Vec<(&'static str, Arrange, Judged, usize)> {
             0,
         ),
         row(
+            "a named standby that holds no attach in the volume record",
+            move |ended, _| {
+                let held = client(&ended.store).read::<VolumeRecord>(Key::Volume(volume_id()));
+                let attached = held.unwrap().value().live(other);
+                assert_eq!(
+                    attached, None,
+                    "premise: the standby's host holds no attach"
+                );
+                shard_edit(&ended.store, |record| ShardRecord {
+                    standby: Some(other),
+                    ..record
+                });
+            },
+            |hold| *hold == Hold::Standby,
+            0,
+        ),
+        row(
             "a named checkpoint",
             move |ended, _| {
                 shard_edit(&ended.store, |record| ShardRecord {
@@ -1122,6 +1139,99 @@ fn a_fresh_report_that_fails_behind_the_resume_s_acquire_requests_no_flip_and_th
         ["start", "ready", "host", "report", "preempt", "report"]
     );
     assert_eq!(restarted.session().target(), Target::of(&shard_record(3)));
+}
+
+/// The card, with `joins` registered beside its entries as its Acquire completes: the fresh Report behind the Acquire
+/// lists `joins`, and the admission's Report ahead of it does not.
+struct Joined<'c> {
+    card: &'c mut Card,
+    joins: Option<Registrant>,
+}
+
+impl Device for Joined<'_> {
+    fn set_host_id(&mut self, exhid: Exhid) -> Result<(), Failed> {
+        Device::set_host_id(self.card, exhid)
+    }
+
+    fn register(&mut self, own: Pair) -> Result<(), Failed> {
+        Device::register(self.card, own)
+    }
+
+    fn acquire(&mut self, own: Pair) -> Result<(), Failed> {
+        self.card.acquire(own)?;
+        self.card.entries.extend(self.joins.take());
+        Ok(())
+    }
+
+    fn report(&mut self) -> Result<Vec<u8>, Failed> {
+        Device::report(self.card)
+    }
+
+    fn look(
+        &mut self,
+        fenced: &Fenced,
+        units: u64,
+        session: &Session,
+    ) -> Result<Option<Unwritten>, Failed> {
+        self.card.look(fenced, units, session)
+    }
+
+    fn write(
+        &mut self,
+        fenced: &Fenced,
+        unit: u64,
+        bytes: &[u8; RECORD_LEN],
+    ) -> Result<(), Failed> {
+        self.card.write(fenced, unit, bytes)
+    }
+
+    fn read(&mut self, fenced: &Fenced, unit: u64) -> Result<Vec<u8>, Failed> {
+        self.card.read(fenced, unit)
+    }
+}
+
+#[test]
+fn a_fresh_report_that_lists_another_registrant_behind_the_resume_s_acquire_refuses_with_the_flip_and_no_medium_command()
+ {
+    let mut ended = ended(2);
+    let mut device = Joined {
+        card: &mut ended.card,
+        joins: Some(registrant(foreign(), 9, false)),
+    };
+    let resumed = fresh().resume(
+        &mut client(&ended.store),
+        &mut plane(),
+        &mut ended.local,
+        &mut device,
+        &mut ended.refusals,
+    );
+    let listed = refused(resumed);
+    assert_eq!(
+        (listed.check, listed.flip),
+        (
+            Check::NotSole(NotSole::ForeignRegistrant),
+            Some(bumped_target())
+        )
+    );
+    assert_eq!(
+        *ended.log.borrow(),
+        ["report", "register", "acquire", "report"],
+        "no look, no activation write and no read-back"
+    );
+    assert_eq!(
+        ended.card.entries,
+        [registrant(own(), 1, true), registrant(foreign(), 9, false)],
+        "the Acquire left the own pair holding beside the other registrant"
+    );
+    assert!(!ended.local.refused, "no retention ahead of the boundary");
+    assert_eq!(
+        (shard_now(&ended.store), fence_of(&ended.store, 0)),
+        (shard_record(2), 0)
+    );
+    assert_eq!(
+        (ended.refusals.before_fb, ended.refusals.flip_requests),
+        (1, 1)
+    );
 }
 
 #[test]

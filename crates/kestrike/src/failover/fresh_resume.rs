@@ -5,8 +5,8 @@
 //! Invariants:
 //!
 //! - RESUME-UNFENCED: [`Fresh::resume`] issues its bump only after every term of `Fresh::admitted` passes. The
-//!   shard record has shared reach, names this host owner of this active volume at `E > 0`, and has an empty
-//!   checkpoint and an empty ancestry. `foreign` returns `false` for the volume record, and [`poll::resumed`]
+//!   shard record has shared reach, names this host owner of this active volume at `E > 0`, names no standby, and has
+//!   an empty checkpoint and an empty ancestry. `foreign` returns `false` for the volume record, and [`poll::resumed`]
 //!   returns [`Verdict::Continue`] for the two records and the control plane's listing. The host-local record
 //!   passes `bound_record`, which refuses a retained refusal. Page 0 of the shard's coverage holds a fence whose
 //!   generation is below the shard record's, or a fence for which `seals` returns `true`. The resume's own Report
@@ -45,6 +45,8 @@ pub(crate) enum Hold {
     Reach(Reach),
     /// The shard record names another owner, another active volume or `E = 0`.
     Tenure,
+    /// The shard record names a standby, whether or not the volume record holds an attach of that host.
+    Standby,
     /// The shard record names a checkpoint or a suffix.
     Served,
     Exhausted(SessionRefusal),
@@ -135,6 +137,9 @@ impl Fresh {
         let named = record.active == self.holder.volume && record.owner == self.holder.host;
         if !named || record.attempts == 0 {
             return Err(Hold::Tenure);
+        }
+        if record.standby.is_some() {
+            return Err(Hold::Standby);
         }
         if record.checkpoint.is_some() || !record.ancestry.as_slice().is_empty() {
             return Err(Hold::Served);

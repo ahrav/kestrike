@@ -1910,7 +1910,10 @@ standbys' entries, so under the takeover schedule the admission passes
 beside a named standby. That state is an abstract witness, as the takeover
 before the owner's fresh Report is: Rust records a standby's entry only after
 page 0 holds the generation's fence (OWNER-FENCED-BEFORE-STANDBY), apart from
-the interval the paragraph above names. The
+the interval the paragraph above names. The code's admission also holds on a
+shard record that names a standby, which `resumeAdmitted` does not read:
+there the code refuses more than the model, and no check of the model shows
+that hold. The
 takeover schedule's fence can end the owner's entry between the resume's
 admission and its Acquire, which is the state the reread decides
 (`resumeRereadRefusesBehindFence`). Under that schedule the owner's restart
@@ -1970,7 +1973,8 @@ What these checks reach, and what stays with the code:
   every scheduler, and the one run above names it.
 - The model reads whether the admission's Report listed the own key. The
   code's admission also refuses on a registrant other than the own pair, a
-  shard record of another reach, with a checkpoint or a suffix, with
+  shard record of another reach, that names a standby, with a checkpoint or
+  a suffix, with
   exhausted counters or with a page cap below the empty page, a volume record
   that names another shard, is unprovisioned or holds a lineage, a host-local
   record with a refusal marker or an unenrolled pair, and a page 0 that
