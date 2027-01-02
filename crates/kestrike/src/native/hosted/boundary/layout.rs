@@ -1,40 +1,18 @@
-//! What every build of the crate is held to at compile time: the committed
-//! rows of each record's layout and the type of each exported call.
+//! The committed rows of each record's layout, held by every AArch64 build of this crate at compile time: a build in which a record of `abi` has another size or alignment than its row of `crates/kestrike-c/tests/abi/layout.aarch64`, or a member another offset or width, does not compile.
 //!
-//! A program built against `include/kestrike.h` reads each record of the
-//! library by the committed rows of `tests/abi/layout.aarch64` and calls each
-//! export by the header's prototype. The crate's `abi` target measures the
-//! records and types the exported items in a build of its own, which is not
-//! the build that ships: a record whose members change places under a build
-//! setting, or an exported item with a second definition under one, passes
-//! every case of that target. So the rows and the types stand here as
-//! constant items. Every build of the crate evaluates them, the release
-//! build among them, and they add no symbol.
+//! A C program reads each record by those rows, and the library it links is the C interface's release build, which compiles this crate with the settings of that build. A case measures a record in the build of its own test target, which has other settings, so a record whose members change places under a build setting passes each such case. The assertions here are constant items, evaluated by the build they stand in and adding no symbol to it, so they are a reading of the layout in the build that ships.
 //!
-//! `committed!` makes one constant item a record. Its first assertion holds
-//! the record's size and its alignment and fails with the struct's row as
-//! its message; one assertion for each member holds the member's offset and
-//! its width, which `width` reads from a borrow of the member, and fails
-//! with the member's row. `calls!` makes one constant item a call: the
-//! exported item of the root as a pointer to a function of the type its
-//! line states, which an item that is not `unsafe` is as well. A build in
-//! which one of these is another than its line states stops at that item.
+//! Invariants owned by this module:
 //!
-//! The rows are an AArch64 build's, so their block stands under that
-//! architecture and under no other condition; the calls' block stands on
-//! every target. Both blocks are written out. The `abi` target's case
-//! `the_module_of_assertions_holds_each_committed_row_and_each_call_of_the_table`
-//! renders the whole of this file behind this text, from the committed
-//! rows, from its table's calls and from its own copy of the lines ahead of
-//! the blocks, and fails where the file differs from the rendering by a
-//! byte, printing the text as it should stand. A changed row or call so
-//! changes its line here in the same change, a row or a call with no line
-//! cannot stand, and neither can a second condition on a block or a macro
-//! that asserts less.
+//! - THE ROWS ARE WRITTEN OUT: `committed!` makes one constant item a record. Its first assertion holds the record's size and alignment and fails with the struct's row as its message; one assertion for each member holds the member's offset and its width, which `width` reads from a borrow of the member, and fails with the member's row up to its type. Each line of the block is a committed row up to its type, a struct's line with the record's name in `abi` behind it.
+//! - ONE CONDITION: the rows are an AArch64 build's, so the whole file stands under that architecture and under no other condition, and the boundary's root names the module under none. A build for another architecture holds no row.
+//! - THE FILE IS ITS RENDERING: the case `pins::the_boundary_s_layout_holds_each_committed_row_and_stands_under_one_condition` of the C crate's `abi` target renders this file behind its text from the committed rows and its own copy of the lines ahead of the block, and fails where the file differs from the rendering by a byte. A record, its row and its line here change in one change: a stale line stops this crate's build at that line, ahead of any case.
+
+#![cfg(target_arch = "aarch64")]
 
 use std::mem::offset_of;
 
-use kestrike::native::hosted::boundary;
+use super::abi;
 
 const fn width<Record, Member>(_: fn(&Record) -> &Member) -> usize {
     size_of::<Member>()
@@ -42,7 +20,7 @@ const fn width<Record, Member>(_: fn(&Record) -> &Member) -> usize {
 
 macro_rules! committed {
     ($(
-        struct $name:ident size $size:literal alignment $alignment:literal as $record:path;
+        struct $name:ident size $size:literal alignment $alignment:literal for $record:path;
         $(field $of:ident $member:ident offset $offset:literal width $width:literal;)*
     )*) => {$(
         const _: () = {
@@ -62,22 +40,15 @@ macro_rules! committed {
     )*};
 }
 
-macro_rules! calls {
-    ($($name:ident($($parameter:ty),*) -> $answer:ty;)*) => {
-        $(const _: unsafe extern "C" fn($($parameter),*) -> $answer = super::$name;)*
-    };
-}
-
-#[cfg(target_arch = "aarch64")]
 committed! {
-    struct kestrike_pool size 12 alignment 4 as boundary::Pool;
+    struct kestrike_pool size 12 alignment 4 for abi::Pool;
     field kestrike_pool kind offset 0 width 4;
     field kestrike_pool count offset 4 width 4;
     field kestrike_pool buffer_len offset 8 width 4;
-    struct kestrike_peer size 6 alignment 2 as boundary::Peer;
+    struct kestrike_peer size 6 alignment 2 for abi::Peer;
     field kestrike_peer address offset 0 width 4;
     field kestrike_peer port offset 4 width 2;
-    struct kestrike_client size 64 alignment 8 as boundary::Client;
+    struct kestrike_client size 64 alignment 8 for abi::Client;
     field kestrike_client fetch_retry_us offset 0 width 8;
     field kestrike_client upload_retry_us offset 8 width 8;
     field kestrike_client bootstrap_retry_us offset 16 width 8;
@@ -91,11 +62,11 @@ committed! {
     field kestrike_client upload_attempts offset 52 width 4;
     field kestrike_client bootstrap_attempts offset 56 width 4;
     field kestrike_client batch offset 60 width 4;
-    struct kestrike_slot size 16 alignment 8 as boundary::Slot;
+    struct kestrike_slot size 16 alignment 8 for abi::Slot;
     field kestrike_slot endpoints offset 0 width 8;
     field kestrike_slot endpoints_count offset 8 width 4;
     field kestrike_slot shard offset 12 width 4;
-    struct kestrike_config size 224 alignment 8 as boundary::Config;
+    struct kestrike_config size 224 alignment 8 for abi::Config;
     field kestrike_config size offset 0 width 4;
     field kestrike_config version offset 4 width 4;
     field kestrike_config pools offset 8 width 8;
@@ -136,18 +107,18 @@ committed! {
     field kestrike_config controller_requests offset 212 width 4;
     field kestrike_config controller_acknowledgements offset 216 width 4;
     field kestrike_config port offset 220 width 2;
-    struct kestrike_runtime_token size 16 alignment 8 as boundary::RuntimeToken;
+    struct kestrike_runtime_token size 16 alignment 8 for abi::RuntimeToken;
     field kestrike_runtime_token slot offset 0 width 4;
     field kestrike_runtime_token generation offset 8 width 8;
-    struct kestrike_handle_token size 16 alignment 8 as boundary::HandleToken;
+    struct kestrike_handle_token size 16 alignment 8 for abi::HandleToken;
     field kestrike_handle_token slot offset 0 width 4;
     field kestrike_handle_token generation offset 8 width 8;
-    struct kestrike_start_result size 88 alignment 8 as boundary::StartResult;
+    struct kestrike_start_result size 88 alignment 8 for abi::StartResult;
     field kestrike_start_result runtime offset 0 width 16;
     field kestrike_start_result held_present offset 16 width 4;
     field kestrike_start_result held_count offset 20 width 4;
     field kestrike_start_result held offset 24 width 64;
-    struct kestrike_stop_report size 88 alignment 4 as boundary::StopReport;
+    struct kestrike_stop_report size 88 alignment 4 for abi::StopReport;
     field kestrike_stop_report outcome_present offset 0 width 4;
     field kestrike_stop_report held_present offset 4 width 4;
     field kestrike_stop_report held offset 8 width 4;
@@ -155,7 +126,7 @@ committed! {
     field kestrike_stop_report stages_count offset 16 width 4;
     field kestrike_stop_report stages offset 20 width 64;
     field kestrike_stop_report outcome offset 84 width 1;
-    struct kestrike_counters_record size 472 alignment 8 as boundary::CountersRecord;
+    struct kestrike_counters_record size 472 alignment 8 for abi::CountersRecord;
     field kestrike_counters_record entries_in_use offset 0 width 8;
     field kestrike_counters_record busy offset 8 width 8;
     field kestrike_counters_record late_results offset 16 width 8;
@@ -186,7 +157,7 @@ committed! {
     field kestrike_counters_record fetch_present offset 456 width 4;
     field kestrike_counters_record refusals_present offset 460 width 4;
     field kestrike_counters_record key_epoch offset 464 width 4;
-    struct kestrike_peer_row size 80 alignment 8 as boundary::PeerRow;
+    struct kestrike_peer_row size 80 alignment 8 for abi::PeerRow;
     field kestrike_peer_row activations offset 0 width 8;
     field kestrike_peer_row tenure_generation offset 8 width 8;
     field kestrike_peer_row slot offset 16 width 4;
@@ -199,23 +170,23 @@ committed! {
     field kestrike_peer_row tenure_epoch offset 44 width 4;
     field kestrike_peer_row owner_nonce offset 48 width 16;
     field kestrike_peer_row tenure_host offset 64 width 16;
-    struct kestrike_ticket size 16 alignment 8 as boundary::Ticket;
+    struct kestrike_ticket size 16 alignment 8 for abi::Ticket;
     field kestrike_ticket entry offset 0 width 4;
     field kestrike_ticket generation offset 8 width 8;
-    struct kestrike_loan_token size 16 alignment 8 as boundary::LoanToken;
+    struct kestrike_loan_token size 16 alignment 8 for abi::LoanToken;
     field kestrike_loan_token slot offset 0 width 4;
     field kestrike_loan_token generation offset 8 width 8;
-    struct kestrike_submit_result size 32 alignment 8 as boundary::SubmitResult;
+    struct kestrike_submit_result size 32 alignment 8 for abi::SubmitResult;
     field kestrike_submit_result ticket offset 0 width 16;
     field kestrike_submit_result attempted_us offset 16 width 8;
     field kestrike_submit_result ticket_present offset 24 width 4;
     field kestrike_submit_result cause offset 28 width 1;
-    struct kestrike_lend_result size 32 alignment 8 as boundary::LendResult;
+    struct kestrike_lend_result size 32 alignment 8 for abi::LendResult;
     field kestrike_lend_result loan offset 0 width 16;
     field kestrike_lend_result attempted_us offset 16 width 8;
     field kestrike_lend_result loan_present offset 24 width 4;
     field kestrike_lend_result cause offset 28 width 1;
-    struct kestrike_put size 48 alignment 8 as boundary::Put;
+    struct kestrike_put size 48 alignment 8 for abi::Put;
     field kestrike_put key offset 0 width 8;
     field kestrike_put version offset 8 width 8;
     field kestrike_put intended_us offset 16 width 8;
@@ -223,7 +194,7 @@ committed! {
     field kestrike_put metadata_len offset 32 width 4;
     field kestrike_put body_len offset 36 width 4;
     field kestrike_put ttl_ms offset 40 width 4;
-    struct kestrike_completion size 88 alignment 8 as boundary::Completion;
+    struct kestrike_completion size 88 alignment 8 for abi::Completion;
     field kestrike_completion bytes offset 0 width 8;
     field kestrike_completion allocation offset 8 width 8;
     field kestrike_completion intended_us offset 16 width 8;
@@ -240,34 +211,13 @@ committed! {
     field kestrike_completion admitted_present offset 80 width 4;
     field kestrike_completion status offset 84 width 2;
     field kestrike_completion outcome offset 86 width 1;
-    struct kestrike_taken size 96 alignment 8 as boundary::Taken;
+    struct kestrike_taken size 96 alignment 8 for abi::Taken;
     field kestrike_taken completion offset 0 width 88;
     field kestrike_taken state offset 88 width 4;
-    struct kestrike_rekey_result size 24 alignment 8 as boundary::RekeyResult;
+    struct kestrike_rekey_result size 24 alignment 8 for abi::RekeyResult;
     field kestrike_rekey_result decision offset 0 width 8;
     field kestrike_rekey_result result offset 8 width 4;
     field kestrike_rekey_result cause_present offset 12 width 4;
     field kestrike_rekey_result decision_present offset 16 width 4;
     field kestrike_rekey_result cause offset 20 width 1;
-}
-
-calls! {
-    kestrike_cancel(boundary::HandleToken, boundary::Ticket, *mut u32) -> i32;
-    kestrike_completion_release(boundary::HandleToken, boundary::Ticket) -> i32;
-    kestrike_counters(boundary::HandleToken, u32, *mut boundary::CountersRecord) -> i32;
-    kestrike_counters_peers(boundary::HandleToken, u32, *mut boundary::PeerRow, u32, *mut u32) -> i32;
-    kestrike_get(boundary::HandleToken, *const u8, u64, u64, *mut boundary::SubmitResult) -> i32;
-    kestrike_handle(boundary::RuntimeToken, *mut boundary::HandleToken) -> i32;
-    kestrike_invalidate(boundary::HandleToken, *const u8, u64, u64, u64, u64, *mut boundary::SubmitResult) -> i32;
-    kestrike_lend(boundary::HandleToken, *mut boundary::LendResult) -> i32;
-    kestrike_lent_put(boundary::HandleToken, boundary::LoanToken, *const boundary::Put, *mut boundary::SubmitResult) -> i32;
-    kestrike_lent_release(boundary::HandleToken, boundary::LoanToken) -> i32;
-    kestrike_lent_write(boundary::HandleToken, boundary::LoanToken, *const u8, u32, *mut u64) -> i32;
-    kestrike_now_us(boundary::HandleToken, *mut u64) -> i32;
-    kestrike_rekey(boundary::HandleToken, u32, *const u8, u64, *mut boundary::RekeyResult) -> i32;
-    kestrike_start(*const boundary::Config, *mut boundary::StartResult) -> i32;
-    kestrike_stop(boundary::RuntimeToken, *mut boundary::StopReport) -> i32;
-    kestrike_take(boundary::HandleToken, boundary::Ticket, *mut boundary::Taken) -> i32;
-    kestrike_version() -> u32;
-    kestrike_wait(boundary::HandleToken, boundary::Ticket, *mut boundary::Taken) -> i32;
 }

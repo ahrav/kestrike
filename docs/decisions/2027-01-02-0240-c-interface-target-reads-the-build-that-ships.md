@@ -1,59 +1,79 @@
-# 2027-01-02. The C interface's `abi` target reads the build that ships: the release build asserts the committed layout, and a test process reads one copy of the library
+# 2027-01-02. The C interface's `abi` target reads the build that ships: on AArch64 the release build asserts the committed layout, and a test process reads one copy of the library
 
 The library that ships is the release build of `crates/kestrike-c` alone.
 Its test target `abi` (`crates/kestrike-c/tests/abi.rs`) measures the
 boundary's records and types the exported items in a build of its own, with
 debug assertions on. A record whose members change places in the release
-build alone, or an exported item with a second definition there, passed
-every case: the release build gave that target its exported names and its
-version call's answer, and no layout.
+build alone passed every case: the release build gave that target its
+exported names and its version call's answer, and no layout.
 
-**The decision.** The committed rows and each call's type stand as constant
-items in a module of the library, `crates/kestrike-c/src/assertions.rs`,
-which the crate's root names under no condition. Every build of the crate
-evaluates them, the release build among them, and they add no symbol. On
-aarch64 a build in which a record's size, its alignment, a member's offset
-or a member's width is another than its committed row does not compile, and
-on every target one in which an exported item's type is another than its
-call's. No line of the cache crate changes.
+**The decision.** The committed rows stand as constant items in a file of
+the boundary in the cache crate,
+`crates/kestrike/src/native/hosted/boundary/layout.rs`, beside the records
+they measure. The file stands under AArch64, the architecture of the rows,
+as its one condition, and the boundary's root names its module under none.
+Each AArch64 build of the cache crate evaluates the items, the release
+build of the library among them, and they add no symbol. There a build in
+which a record's size, its alignment, a member's offset or a member's width
+is another than its committed row does not compile. The C crate's root
+holds the exported items alone, as it did: the entry of 2026-12-20 in
+`docs/DECISIONS.md` that opens "The C boundary's checked code is a module
+of the hosted client in the cache crate" holds unchanged, and this decision
+adds a file to that module.
+
+**An exported item's type takes no assertion.** A second definition of an
+export under a build setting would give the release build another type
+than the one the `abi` target reads. The root's closed form, which the
+`header` target holds, refuses one: an attribute ahead of an item's export
+mark, or behind it, makes the root or an item of another form, and the case
+`interface::a_second_definition_of_an_export_under_a_build_setting_is_of_another_form`
+plants both. The root is one text, so the items that target types are the
+items a build compiles.
 
 **Why the numbers are written out and held by a case.** The rows are
-`crates/kestrike-c/tests/abi/layout.aarch64`, a file of the crate's tests.
-A build script that read them would make the library's build read a file
-of its tests, and a test's fixture would then decide whether the product
-compiles. So the module states each row as a line of its own, and the `abi`
-target's case
-`pins::the_module_of_assertions_holds_each_committed_row_and_each_call_of_the_table`
-renders the whole module behind its module text: the rows' block from the
-committed file, the calls' block from its table's `CALLS`, and the lines
-ahead of the blocks, the two macros among them, from a copy of its own. It
-fails where the module differs from that rendering by a byte and prints
-the text as it should stand. A changed row
-therefore changes its line in the same change, and a row or a call with no
-line fails the case. So does a second condition laid on a block and a
-macro that asserts less than the four numbers of a row: neither would stop
-a build, and the plant below moves offsets alone. The `header` target's
-rule on the root's form holds
-the module's line in the root, so a root that drops it, or sets it under a
-condition, fails there.
+`crates/kestrike-c/tests/abi/layout.aarch64`, a file of the C crate's
+tests. A build script that read them would make the cache crate's build
+read a file of another crate's tests, and a test's fixture would then
+decide whether the product compiles. So the file states each row as a line
+of its own, and the `abi` target's case
+`pins::the_boundary_s_layout_holds_each_committed_row_and_stands_under_one_condition`
+renders the whole file behind its text: the block from the committed file,
+and the lines ahead of it, the file's condition and the macro among them,
+from a copy of its own. It fails where the file differs from that
+rendering by a byte and prints the text as it should stand, and it holds
+the root's line for the module to no attribute. A changed row therefore
+changes its line in the same change, and a row with no line fails the
+case. So does a second condition laid on the file and a macro that asserts
+less than the four numbers of a row: neither would stop a build, and the
+plant below moves offsets alone. A stale line stops the cache crate's
+build ahead of each case, so a writer changes a record, its row and its
+line together; `docs/agents/c-interface.md` gives the rule by which a row
+gives its line.
 
-**What the plant shows.**
+**What the plant shows, on AArch64.**
 `crates/kestrike-c/tests/abi/plants/two-members-exchanged-in-the-release-build-alone.patch`
 exchanges `busy` and `late_results` of the counters' record in a build
-without debug assertions alone. Its case builds two private copies of what
-the build needs with the release command, each into a directory of the
-case's own: the copy under the plant stops, with the row of `busy` as the
-failed assertion's message, and the copy without it builds. With no
-assertion in the crate the planted copy builds as well, so the case fails
-where the rows' block is taken out. The copy is the workspace's manifest and lock, a link for each
-crate, and the cache crate mirrored by links down to the one file the plant
-changes, which is copied.
+without debug assertions alone. Its case makes three private copies of
+what the build needs and runs one command on each, into a directory of the
+case's own, with the release profile's debug assertions stated by the case
+and not taken from its caller. The release build of a copy under the plant
+stops, with the row of `busy` up to its type as the failed assertion's
+message in the compiler's error. The release build of a copy without the
+plant builds. A check of a copy under the plant with debug assertions on
+passes, so a patch that exchanged the members in each build fails the
+case. With no assertion in the cache crate the planted copy builds as
+well, so the case fails where the block is taken out. A copy is the
+workspace's manifest and lock, a link for each crate, and the cache crate
+mirrored by links down to the one file the plant changes, which is copied.
+On another architecture the case builds nothing and asks nothing. The
+layout pin asks for the shipped library ahead of its own readings, so a
+run of that case alone starts the release build that stops at a wrong row.
 
 **What it does not show.**
 
-- Nothing on an architecture other than aarch64: the rows' block stands
-  under that architecture alone, and a release build for another one
-  asserts each call's type and no row.
+- Nothing on an architecture other than aarch64: the file stands under
+  that architecture alone, and a release build for another one asserts no
+  row.
 - No member's type. A member retyped at an equal width, in the release
   build alone, passes the assertions; the coverage case holds the types in
   the target's own build.
@@ -63,8 +83,8 @@ changes, which is copied.
 - No setting that changes the machine code and leaves each record's layout
   and each item's type: what a call does with a record is the boundary's
   cases' to hold.
-- One plant, of one record. The case that compares the module is what
-  holds every other row to its line.
+- One plant, of one record. The case that compares the file is what
+  holds each other row to its line.
 
 Reason: the layout of a record is a property of one build, and the build a
 C caller links is the release build. An assertion that the release build

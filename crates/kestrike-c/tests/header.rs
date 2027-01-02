@@ -19,13 +19,15 @@
 //! each answer of the start, of the get and of the stop to the header's
 //! table "When the process may end": it keeps itself alive, or it ends
 //! with a status that says whether each call answered. The source case reads
-//! this crate's root: it opens with the module of its assertions, its import
-//! of the boundary and its
+//! this crate's root: it opens with its import of the boundary and its
 //! refusal of a build whose panics do not unwind, every exported item is one call
 //! of the boundary's
 //! guard around the boundary function of its own name with its own
 //! parameters, and the exported names are the ones the header declares, each
 //! with the header's names for its parameters in the header's order. The
+//! definitions' case plants a second definition of an export under a build
+//! setting, its attribute ahead of the item's export mark and behind it,
+//! and holds the root's form to refuse each. The
 //! ladder case holds the four numbers of the fetch ladder to the engine's
 //! own constants, as each of the two compilers reads them from the header. The
 //! members case reads the comment ahead of a put's record for each member's
@@ -420,8 +422,7 @@ fn declared(header: &str) -> Vec<Call> {
 
 /// The items `root`, the text of the crate's root, exports, each with its
 /// parameters' names in order, sorted by name, where
-/// the root holds the module of its assertions, under no condition, its
-/// import of the boundary, its one refusal of a build
+/// the root holds its import of the boundary, its one refusal of a build
 /// whose panics do not unwind, and exported items alone, each
 /// of the one closed form: an item with no parameter passes the boundary
 /// function of its name to the boundary's guard, and every other item
@@ -434,14 +435,14 @@ fn exported(root: &str) -> Result<Vec<Call>, String> {
     let lines: Vec<&str> = root.lines().map(str::trim).filter(code).collect();
     let text = lines.join(" ");
     let mut items = text.split("#[unsafe(no_mangle)] ");
-    let import = "mod assertions; use kestrike::native::hosted::boundary; ";
+    let import = "use kestrike::native::hosted::boundary; ";
     let refusal = "#[cfg(not(panic = \"unwind\"))] compile_error!(\"";
     let opening = items.next().unwrap_or_default();
     let words = (opening.strip_prefix(import))
         .and_then(|rest| rest.strip_prefix(refusal))
         .and_then(|rest| rest.strip_suffix("\"); "));
     if !words.is_some_and(|words| !words.contains('"')) {
-        let opens = "the root opens with more or less than the module of its assertions, its import of the boundary and its refusal of a build whose panics do not unwind";
+        let opens = "the root opens with more or less than its import of the boundary and its refusal of a build whose panics do not unwind";
         return Err(opens.to_owned());
     }
     let mut names = Vec::new();
@@ -648,6 +649,61 @@ mod interface {
         assert_eq!(exported(&root()), Ok(calls));
     }
 
+    /// An export has one definition, whatever a build sets: a root that
+    /// holds a second definition of an exported item under a build setting
+    /// is of another form, whether the setting's attribute stands ahead of
+    /// the item's `#[unsafe(no_mangle)]` or behind it. Ahead of the root's
+    /// first item it ends the opening with more than the refusal; ahead of
+    /// a later item it ends the item ahead with more than its one guarded
+    /// call; behind the mark it opens the item's signature with other words
+    /// than an export's. A root that took such a pair would export one type
+    /// in the build the `abi` target reads and another in the release
+    /// build.
+    #[test]
+    fn a_second_definition_of_an_export_under_a_build_setting_is_of_another_form() {
+        let root = root();
+        assert!(exported(&root).is_ok(), "the root is of the closed form");
+        let mark = "#[unsafe(no_mangle)]\n";
+        let settings = [
+            "#[cfg(debug_assertions)]\n",
+            "#[cfg(not(debug_assertions))]\n",
+        ];
+        let opening = "the root opens with more or less than";
+        let item = "an exported item of another form: `";
+        let ahead_of_version = opening.to_owned();
+        let ahead_of_release = format!("{item}pub unsafe extern \"C\" fn kestrike_lent_put(");
+        let behind =
+            |name: &str| format!("{item}#[cfg(debug_assertions)] pub extern \"C\" fn {name}(");
+        for (name, ahead) in [
+            ("kestrike_version", ahead_of_version),
+            ("kestrike_lent_release", ahead_of_release),
+        ] {
+            let from = root.find(&format!("{mark}pub extern \"C\" fn {name}("));
+            let from = from.unwrap_or_else(|| panic!("the root exports {name}"));
+            let to = from + root[from..].find("\n}\n").expect("the item's end") + 3;
+            let first = &root[from + mark.len()..to];
+            let second = first.replacen("32 {\n", "64 {\n", 1);
+            assert_ne!(second, first, "{name} answers a number of 32 bits");
+            let [built, other] = settings;
+            for (defect, planted, refusal) in [
+                (
+                    "the attribute ahead of the mark",
+                    format!("{built}{mark}{first}{other}{mark}{second}"),
+                    ahead,
+                ),
+                (
+                    "the attribute behind the mark",
+                    format!("{mark}{built}{first}{mark}{other}{second}"),
+                    behind(name),
+                ),
+            ] {
+                let planted = format!("{}{planted}{}", &root[..from], &root[to..]);
+                let refused = exported(&planted).expect_err(defect);
+                assert!(refused.starts_with(&refusal), "{name}, {defect}: {refused}");
+            }
+        }
+    }
+
     /// The fetch ladder's four numbers in the header are the engine's own
     /// constants, as both compilers read them: the least retry time and
     /// resend count a start takes, and the two a product ships. A header
@@ -707,8 +763,7 @@ mod interface {
     /// that declares a call with white space ahead of its parameter list
     /// declares it all the same. A root with no refusal of a build whose
     /// panics do not unwind, or with a refusal of the aborting strategy
-    /// alone, opens with less than the rule asks, and so does a root with no
-    /// module of its assertions or with that module under a condition. A header whose constant
+    /// alone, opens with less than the rule asks. A header whose constant
     /// of the fetch ladder is another number, is spelled with a leading
     /// zero, is not defined, or holds the engine's number only where no
     /// compiler reads it, is refused by both compilers under the ladder's
@@ -824,17 +879,9 @@ mod interface {
             .collect();
         assert_ne!(lacking, root, "the root's refusal is the planted item");
         let weaker = root.replacen(refusal, "#[cfg(panic = \"abort\")]", 1);
-        let module = "mod assertions;\n";
-        assert!(root.contains(module), "the root names `{module}`");
-        let gated = format!("#[cfg(debug_assertions)]\n{module}");
         for (defect, planted) in [
             ("no refusal of a build whose panics do not unwind", lacking),
             ("a refusal of the aborting strategy alone", weaker),
-            ("no module of its assertions", root.replacen(module, "", 1)),
-            (
-                "a module of its assertions that a build leaves out",
-                root.replacen(module, &gated, 1),
-            ),
         ] {
             let opening = exported(&planted).expect_err(defect);
             assert!(

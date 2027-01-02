@@ -17,20 +17,16 @@
 //! file records that name and no path. The crate's
 //! test targets hold no case on another target.
 //!
-//! This file holds the exported items, one for each call that
-//! `include/kestrike.h` declares, and names one module, [`assertions`]: the
-//! constant items that hold every build of the crate to the committed rows
-//! of each record's layout and to each call's type. An item's body is one
-//! call of the boundary's guard around one function of the cache crate's
-//! module `native::hosted::boundary`, which holds the records, the checks and
+//! This file holds the exported items alone, one for each call that
+//! `include/kestrike.h` declares. An item's body is one call of the
+//! boundary's guard around one function of the cache crate's module
+//! `native::hosted::boundary`, which holds the records, the checks and
 //! the tables; an item holds no logic of its own, and a panic inside its
 //! call returns the guard's value and crosses no C frame. That holds for a
 //! build whose panics unwind, so the one item beside the import refuses
 //! every other build. The header states
 //! each call's contract, and the function behind an item what it reads and
 //! writes.
-
-mod assertions;
 
 use kestrike::native::hosted::boundary;
 
