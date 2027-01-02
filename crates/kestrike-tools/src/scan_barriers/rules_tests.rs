@@ -787,19 +787,24 @@ fn a_failed_close_behind_a_whole_read_refuses_the_declaration() {
 
 #[test]
 fn a_refused_count_names_its_site_the_member_and_the_largest_count() {
-    for least in ["0", "65", "\"3\"", "true"] {
-        let text = format!(
-            r#"[{{"site": "plain", "symbol": "s", "order": "acquire"}},
-                {{"site": "counted", "symbol": "t", "order": "release", "least": {least}}}]"#
+    for least in ["0", "65", "\"3\"", "true", "3.0"] {
+        let counted = format!(
+            r#"{{"site": "counted", "symbol": "t", "order": "release", "least": {least}}}"#
         );
-        let refusal = match declared(&json::parse(&text).expect("the sites parse")) {
-            Err(End::Refused(refusal)) => refusal.sentence().to_string(),
-            other => panic!("{least}: {other:?}"),
-        };
-        assert_eq!(
-            refusal,
-            "the declared site 'counted' asks a count `least` that is no whole number from 1 to 64",
-            "{least}"
-        );
+        let plain = r#"{"site": "plain", "symbol": "s", "order": "acquire"}"#;
+        for text in [
+            format!("[{plain}, {counted}]"),
+            format!("[{counted}, {plain}]"),
+        ] {
+            let refusal = match declared(&json::parse(&text).expect("the sites parse")) {
+                Err(End::Refused(refusal)) => refusal.sentence().to_string(),
+                other => panic!("{text}: {other:?}"),
+            };
+            assert_eq!(
+                refusal,
+                "the declared site 'counted' asks a count `least` that is not written as an integer from 1 to 64",
+                "{text}"
+            );
+        }
     }
 }

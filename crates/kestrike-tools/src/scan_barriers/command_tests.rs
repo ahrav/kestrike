@@ -776,8 +776,8 @@ fn a_selected_executable_that_is_gone_is_refused_as_no_regular_file() {
     let args = ["select", "--cargo-json", build.as_str()];
     let exit = case.streams(&case.environ(&[]), &args, &mut out, &mut err);
     let refused = format!(
-        "scan-barriers: refused: the build's library-test executable '{}' is no regular file on this host\n",
-        executable.display()
+        "scan-barriers: refused: the build's library-test executable {} is no regular file on this host\n",
+        python::repr_3_9(&Value::String(Text::from_os(executable.as_os_str())))
     );
     assert_eq!(
         (exit, out, String::from_utf8(err).expect("the line is text")),

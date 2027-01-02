@@ -177,8 +177,9 @@ fn named<'a>(site: &'a Object, key: &str) -> Option<&'a Text> {
 /// `declared` returns [`End::Refused`] with [`DECLARATION_REFUSAL`] if `sites` is empty or has a type
 /// other than array. The same refusal applies if a site is not an object, either `symbol` or `site` is
 /// missing or is not a nonempty string, or `order` is missing, null, a boolean, a number, or a string
-/// other than `release` or `acquire`. A site whose `least` is no whole number from 1 to [`MOST`] is refused
-/// by its name. After validating the entries, `declared` returns [`DECLARATION_REFUSAL`]
+/// other than `release` or `acquire`. Where its names and its order stand, a site whose `least` is not written as
+/// an integer from 1 to 64 is refused by its name: `3.0` is not. After validating the entries, `declared` returns
+/// [`DECLARATION_REFUSAL`]
 /// if two sites share a `symbol` or a `site`. `declared` returns [`End::Fault`] if the first
 /// failing entry has nonempty strings for both `symbol` and `site` and an array or object for `order`.
 pub fn declared(sites: &Value) -> Result<Vec<Site>, End> {
@@ -227,7 +228,7 @@ pub fn declared(sites: &Value) -> Result<Vec<Site>, End> {
             return Err(End::from(Refusal::new(text!(
                 "the declared site ",
                 site.repr(),
-                format!(" asks a count `least` that is no whole number from 1 to {MOST}")
+                format!(" asks a count `least` that is not written as an integer from 1 to {MOST}")
             ))));
         };
         found.push(Site {

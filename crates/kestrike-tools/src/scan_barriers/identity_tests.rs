@@ -8,12 +8,15 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::Path;
 use std::process::Command;
 
+use sha1::Sha1;
+
 use super::test_support::{array, get, object, string};
 use super::{End, artifact, git_revision, identity, select};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
+use crate::red_green::tree::blob_id;
 use crate::restart::{Start, started_again};
 use crate::text::Text;
 
@@ -51,11 +54,23 @@ fn in_working_directory(run: impl FnOnce()) {
     assert!(start.taken(), "{name} claimed its private directory");
 }
 
+/// The Git blob ID of the record, as
+/// `git hash-object crates/kestrike-tools/src/scan_barriers/identity_recorded.json` prints it from the
+/// repository's top. A row whose refusal the tool words otherwise holds the replaced program's sentence in
+/// `statement` beside the tool's in `rust`, and the comparison reads the latter alone, so this ID is what tells
+/// that an old sentence is gone.
+const RECORD_BLOB: &str = "a781e811818a42ef416f47c485fb7ecb848fc218";
+
 fn recorded() -> Value {
     let embedded = include_str!("identity_recorded.json");
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("src/scan_barriers/identity_recorded.json");
     assert_eq!(fs::read_to_string(path).unwrap(), embedded);
+    assert_eq!(
+        blob_id::<Sha1>(embedded.as_bytes()).to_string(),
+        RECORD_BLOB,
+        "the record's bytes"
+    );
     json::parse(embedded).unwrap()
 }
 
