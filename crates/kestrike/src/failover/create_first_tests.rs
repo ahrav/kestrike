@@ -371,35 +371,44 @@ fn under_the_floor(cap: u64) -> ReconcileError {
 }
 
 /// An empty page encodes to 19 bytes: a magic of 4, a version of 2, a fence of 8, a flag of 1 and a count of 4. An
-/// entry encodes to 48 bytes, so a page of 64 entries encodes to 19 + 48 x 64 = 3,091. Each row's clients meet
-/// their stores with no principal between them, so a store that was asked nothing was asked for no volume record
-/// either; the principal's own creation of the least page closes the case.
+/// entry encodes to 48 bytes, so a page of 64 entries encodes to 19 + 48 x 64 = 3,091. A page under 19 bytes is
+/// refused ahead of any request. A page of 19 to 3,090 bytes is refused where the act's read finds no shard record:
+/// behind that one read and ahead of every write. Each row's clients meet the recorder with no principal between
+/// them, so its record holds a request for a volume record as any other; the principal's own creation of the least
+/// page closes the case.
 #[test]
-fn a_shard_of_one_page_under_3091_bytes_is_refused_ahead_of_any_request() {
+fn a_shard_of_one_page_under_3091_bytes_is_refused_behind_its_one_read_with_no_write() {
     let field: ReconcileError = StoreError::Codec(CodecError::Field).into();
+    let read = || vec![Request::Read(Key::Shard(one_page(19).shard))];
     let rows = [
-        (1, Err(field)),
-        (18, Err(field)),
-        (19, Err(under_the_floor(19))),
-        (211, Err(under_the_floor(211))),
-        (3_090, Err(under_the_floor(3_090))),
-        (3_091, Ok(one_page(3_091))),
+        (1, field, vec![]),
+        (18, field, vec![]),
+        (19, under_the_floor(19), read()),
+        (211, under_the_floor(211), read()),
+        (3_090, under_the_floor(3_090), read()),
     ];
-    for (cap, expected) in rows {
-        let stores = [Shared::new(), Shared::new()];
-        let first = unfiltered(stores[0].clone()).create_first(one_page(cap), layout(), ERA, None);
-        let first = first.map(|read| *read.value());
-        let shard = unfiltered(stores[1].clone()).create_shard_witnessed(one_page(cap));
-        let shard = shard.map(|read| *read.value());
+    for (cap, refusal, asked) in rows {
+        let store = Shared::new();
+        let trace = Recorder::new(&store);
+        let first = unfiltered(trace.clone()).create_first(one_page(cap), layout(), ERA, None);
+        let first = (first.map(drop), trace.take());
+        let shard = unfiltered(trace.clone()).create_shard_witnessed(one_page(cap));
+        let shard = (shard.map(drop), trace.take());
+        let refused = (Err(refusal), asked);
         assert_eq!(
-            (first, shard),
-            (expected, expected),
+            (first, shard, held(&store)),
+            (refused.clone(), refused, vec![]),
             "one page of {cap} bytes"
         );
-        let asked = stores.map(|store| store.0.borrow().asked() > 0);
-        assert_eq!(asked, [expected.is_ok(); 2], "one page of {cap} bytes");
     }
     let least = one_page(3_091);
+    let first = unfiltered(Shared::new()).create_first(least, layout(), ERA, None);
+    let shard = unfiltered(Shared::new()).create_shard_witnessed(least);
+    let created = (
+        first.map(|read| *read.value()),
+        shard.map(|read| *read.value()),
+    );
+    assert_eq!(created, (Ok(least), Ok(least)));
     assert_eq!(act(&Shared::new(), least), Ok(least));
     assert_eq!(
         format!("{:?}", under_the_floor(211)),
@@ -408,29 +417,38 @@ fn a_shard_of_one_page_under_3091_bytes_is_refused_ahead_of_any_request() {
 }
 
 /// The store client's own create asks no least of a page, so it plants the standing shard of one page of 211 bytes
-/// over which the act is repeated. The recorder stands at the client's edge with no principal between them, so its
-/// empty record holds for a read of a volume record as for the read of the shard record. Two calls more ask one
-/// page of 3,091 bytes over that record: each passes the check, reads the shard record once and ends `Conflict`,
-/// and the store takes no write.
+/// over which the act is repeated. The act asks the least where its read finds no shard record, so a repeat over
+/// the standing record returns it behind that one read, with no write (SHARD-RECORD-LAST). A call that asks
+/// another page over that record, of 212 bytes or of 3,091, is another creation: it ends `Conflict` behind its one
+/// read, and the store takes no write. The recorder stands at the client's edge with no principal between them.
 #[test]
-fn a_repeat_over_a_standing_shard_of_one_page_under_3091_bytes_is_refused_ahead_of_its_read() {
+fn a_repeat_over_a_standing_shard_of_one_page_under_3091_bytes_returns_the_stored_record_behind_its_one_read()
+ {
     let store = Shared::new();
     let record = one_page(211);
     let planted = client(&store).create_shard(record);
-    let (trace, stood) = (Recorder::new(&store), held(&store));
-    let first = unfiltered(trace.clone()).create_first(record, layout(), ERA, None);
-    let shard = unfiltered(trace.clone()).create_shard_witnessed(record);
     assert_eq!(planted.map(|read| *read.value()), Ok(record));
-    let refused = Err(under_the_floor(211));
-    assert_eq!((first.map(drop), shard.map(drop)), (refused, refused));
-    assert_eq!((trace.take(), &held(&store)), (vec![], &stood));
-    let least = one_page(3_091);
-    let first = unfiltered(trace.clone()).create_first(least, layout(), ERA, None);
-    let shard = unfiltered(trace.clone()).create_shard_witnessed(least);
-    let conflict = Err(ReconcileError::Conflict);
-    assert_eq!((first.map(drop), shard.map(drop)), (conflict, conflict));
+    let (trace, stood) = (Recorder::new(&store), held(&store));
     let read = || Request::Read(Key::Shard(record.shard));
-    assert_eq!((trace.take(), held(&store)), (vec![read(), read()], stood));
+    let conflict = Err(ReconcileError::Conflict);
+    for (cap, expected) in [(211, Ok(record)), (212, conflict), (3_091, conflict)] {
+        let first = unfiltered(trace.clone()).create_first(one_page(cap), layout(), ERA, None);
+        let shard = unfiltered(trace.clone()).create_shard_witnessed(one_page(cap));
+        let (first, shard) = (
+            first.map(|read| *read.value()),
+            shard.map(|read| *read.value()),
+        );
+        assert_eq!(
+            (first, shard),
+            (expected, expected),
+            "one page of {cap} bytes over the stored 211"
+        );
+        assert_eq!(
+            (trace.take(), &held(&store)),
+            (vec![read(), read()], &stood),
+            "one page of {cap} bytes over the stored 211"
+        );
+    }
 }
 
 #[test]

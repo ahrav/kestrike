@@ -1427,14 +1427,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// [`CodecError::Field`] before issuing any store request, since no tenure could open the shard
     /// ([`Fencing::page_bytes`]);
     /// if the record asks one page whose `C_page` holds an empty page and fewer than [`FLOOR_ENTRIES`] entries, 19 to
-    /// 3,090 bytes, the reconciler returns [`CodecError::PageFloor`] with the `C_page` that was asked and the bytes
-    /// of a page of that many entries, both in bytes, before issuing any store request of its call and behind the
-    /// checks that stand ahead of this one: a caller that ran [`Reconciler::provision_first`] first has written the
-    /// volume's record already;
-    /// the three page checks judge the record that the call is given and stand ahead of the read of the shard
-    /// record, so a repeat that asks pages which they refuse returns the refusal and not the stored record, and a
-    /// call that asks one page of 3,091 bytes over a stored record of 211 passes them and returns
-    /// [`ReconcileError::Conflict`] behind its read;
+    /// 3,090 bytes, and the read of the shard record finds none, the reconciler returns [`CodecError::PageFloor`]
+    /// with the `C_page` that was asked and the bytes of a page of that many entries, both in bytes, behind that one
+    /// read and before any write of its call: a caller that ran [`Reconciler::provision_first`] first has written
+    /// the volume's record already; where the read finds a shard record, the call returns it or
+    /// [`ReconcileError::Conflict`] as for a record of any other page, so a repeat over a standing shard of such a
+    /// page returns the stored record with no write;
     /// the store client's errors; [`ReconcileError::Conflict`] for a shard record of another shard, generation,
     /// active volume, owner, `B`, `C_page`, namespace or reach, or a coverage page that is not empty at its first
     /// version while the shard record is absent.
@@ -1451,7 +1449,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         spread(&record)?;
         let key = Key::Shard(record.shard);
         match self.client.read::<ShardRecord>(key) {
-            Err(StoreError::Absent) => {}
+            Err(StoreError::Absent) => floor(&record)?,
             held => return created(held?, &record),
         }
         match self.client.create_shard(record) {
@@ -1464,8 +1462,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     }
 
     /// Refuses, before any request and behind its checks of the record, the layout, the era, the instance and the
-    /// store client's own, the page sizes that [`Reconciler::create_shard`] refuses, a record that asks one page
-    /// under [`FLOOR_ENTRIES`] entries with [`CodecError::PageFloor`] among them, as that function's errors state.
+    /// store client's own, the page sizes that [`Reconciler::create_shard`] refuses before any request. A record
+    /// that asks one page under [`FLOOR_ENTRIES`] entries is refused [`CodecError::PageFloor`] where the read of the
+    /// shard record finds none, behind that one read and before the create of the volume's record, the act's first
+    /// write, as that function's errors state.
     pub fn create_first(
         &mut self,
         record: ShardRecord,
@@ -1479,7 +1479,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         self.client.check_shard(&record)?;
         spread(&record)?;
         match self.client.read::<ShardRecord>(Key::Shard(record.shard)) {
-            Err(StoreError::Absent) => {}
+            Err(StoreError::Absent) => floor(&record)?,
             held => return created(held?, &record),
         }
         let volume = record.active;
@@ -5013,14 +5013,8 @@ fn clean(record: &ShardRecord) -> Result<(), ReconcileError> {
 
 fn spread(record: &ShardRecord) -> Result<(), ReconcileError> {
     if record.pages.get() == 1 {
-        let cap = Fencing::page_bytes(record);
-        let cap = cap.map_err(|_| StoreError::Codec(CodecError::Field))?;
-        let least = page_len(FLOOR_ENTRIES);
-        if cap < least {
-            let (cap, least) = (cap as u64, least as u64);
-            return Err(StoreError::Codec(CodecError::PageFloor { cap, least }).into());
-        }
-        return Ok(());
+        let empty = Fencing::page_bytes(record).map(drop);
+        return empty.map_err(|_| StoreError::Codec(CodecError::Field).into());
     }
     let entries = capacity(record) / u64::from(record.pages.get());
     let entries = u16::try_from(entries).unwrap_or(u16::MAX);
@@ -5033,6 +5027,17 @@ fn spread(record: &ShardRecord) -> Result<(), ReconcileError> {
         least: SPREAD_ENTRIES,
     };
     Err(StoreError::Codec(CodecError::SmallPages(small)).into())
+}
+
+/// The least of a shard of one page. The act asks it where its read of the shard record finds none, ahead of its
+/// first write, so a record that stands is returned or refused as a record of any other page is.
+fn floor(record: &ShardRecord) -> Result<(), ReconcileError> {
+    let cap = u64::from(record.page_cap.get());
+    let least = page_len(FLOOR_ENTRIES) as u64;
+    if record.pages.get() == 1 && cap < least {
+        return Err(StoreError::Codec(CodecError::PageFloor { cap, least }).into());
+    }
+    Ok(())
 }
 
 fn creatable(layout: &Layout, era: u32) -> Result<(), ReconcileError> {

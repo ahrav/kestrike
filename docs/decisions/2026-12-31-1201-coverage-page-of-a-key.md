@@ -33,7 +33,8 @@ What follows from it:
   volume's record, ends `VolumeRecorded`. One that an earlier build admitted
   and this build does not ends with that check's own error and no store
   request: two pages of 4,096 bytes end `SmallPages`, and one page of 18
-  bytes ends `Field`. One page of 19 to 3,090 bytes ends `PageFloor`, by the
+  bytes ends `Field`. One page of 19 to 3,090 bytes ends `PageFloor` behind
+  one read, of the shard's record, by the
   entry
   [A shard of one coverage page is created with room for 64 entries or more](2027-01-02-0355-a-shard-of-one-page-is-created-with-64-entries.md).
 

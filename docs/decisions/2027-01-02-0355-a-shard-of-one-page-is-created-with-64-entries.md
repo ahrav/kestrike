@@ -5,11 +5,12 @@ The act that creates a shard refuses a call that asks one coverage page of
 and 48 bytes for each of 64 entries (`page_len(FLOOR_ENTRIES)` in
 `crates/kestrike/src/storage/cache/coverage.rs`). The act is
 `Reconciler::create_shard` and `Reconciler::create_first` of
-`crates/kestrike/src/failover/reconcile.rs`. The refusal comes ahead of
-every store request of its call and behind the checks that stand ahead of
-it in each of the two: a caller of `create_shard` that ran
-`provision_first` first has written the volume's record already. A page
-under 19 bytes goes on ending `CodecError::Field`.
+`crates/kestrike/src/failover/reconcile.rs`. Each of the two asks the
+least where its read of the shard's record finds none: the refusal comes
+behind that one read and ahead of every write of its call. A caller of
+`create_shard` that ran `provision_first` first has written the volume's
+record already. A page under 19 bytes goes on ending `CodecError::Field`,
+ahead of any request.
 
 Three things are said of the refusal, each apart:
 
@@ -50,24 +51,28 @@ fills at once. This entry narrows that sentence: a shard of one page is
 created with room for 64 entries or more. What that entry says of a shard
 of two pages or more stands: 426 entries a page, `CodecError::SmallPages`.
 
-What a repeat of the act answers. The checks of a creation judge the
-record that the call is given and stand ahead of the act's read of the
-shard record. A repeat that asks one page of 19 to 3,090 bytes therefore
-ends `PageFloor` with no store request, where it returned the stored shard
-record over a finished creation and `VolumeRecorded` over a cut one. Both
-cannot be kept: the act cannot tell a repeat from a first call without a
-request to the store, and the refusal stands ahead of every request of its
-call. The
-standing records keep their bytes. A call that asks one page of 3,091
-bytes over a standing record of 211 passes the check, reads the record
-and ends `Conflict`. The older promise stands, with its notice NOT KEPT,
-in the entry of 2026-12-26 on the act in [DECISIONS.md](../DECISIONS.md),
-in the record `one-act-creates-a-shards-first-records-shard-record-last`
-of `verification/obligations.json` and in step 8 of RB-activation. The
+What a repeat of the act answers. The act asks the least where its read
+finds no shard record, so a call that finds the shard record is answered
+as for any other page: a repeat over a standing record of one page of 211
+bytes returns the stored record, and a call that asks another page over
+it, 212 bytes or 3,091, ends `Conflict`, each behind its one read and with
+no write. The rule is SHARD-RECORD-LAST, as the record
+`one-act-creates-a-shards-first-records-shard-record-last` of
+`verification/obligations.json` has it, and this change leaves that record
+as it stood. The standing records keep their bytes.
+
+One state is left in which a rerun answers otherwise than the build that
+began the creation. A creation that asks one page of 19 to 3,090 bytes,
+which a build older than this one began and which was cut ahead of its
+shard's record: a rerun of it under this build ends `PageFloor` behind one
+read, where that build's own rerun ended `VolumeRecorded`. It is no promise
+of this build's act, which begins no such creation. Step 8 of RB-activation
+says what the operator does behind that refusal: he reads the record of the
+volume that the creation named. The
 entry
 [A key's coverage page is a fixed hash of the whole key](2026-12-31-1201-coverage-page-of-a-key.md)
 already ends a repeat that this build does not admit with the check's own
-error and no store request.
+error.
 
 What does not change:
 
@@ -101,6 +106,9 @@ Not taken:
 - A least of 211 bytes, the page of one key's four intervals. It holds
   the first key and is spent by the fifth.
 - A least asked at an open. It would refuse shards that stand.
+- The least asked ahead of the act's read of the shard's record. A repeat
+  over a standing shard of one smaller page would then end with the
+  refusal, where SHARD-RECORD-LAST returns the stored record.
 
 Limits: the 64 is chosen and not measured. No service's count of
 invalidated keys is measured. No case creates a shard of one page through
